@@ -122,7 +122,7 @@ This is an early portable release, tested on one Windows desktop with an
 RX 7800 XT. Other GPU models, multiple adapters, additional DPI scales and remote
 sessions still need wider testing. There is no installer or code signing yet.
 
-## Feedback and project notes
+## Help and community
 
 Comments, bug reports and practical suggestions are welcome in
 [GitHub Issues](https://github.com/PopeKael/MachineGlass/issues). For a problem,
@@ -146,3 +146,7 @@ the application source, build scripts, original assets, documentation and MIT
 licence. Local `main` tracks GitHub `main`; checkpoints include the source code.
 Generated application binaries are distributed through GitHub Releases; logs
 and machine captures are excluded. See [GitHub workflow](docs/GITHUB.md).
+
+## Support the workshop ☕
+
+MachineGlass is one of the practical tools built and shared through [Garage Alchemy](https://garage.dia.net.au/). The project remains free to use under its own [MIT licence](LICENSE). **Support is optional:** [Buy Me a Coffee](https://buymeacoffee.com/warrengerdes) · [Join the Tribe on Patreon](https://www.patreon.com/c/chanyawazza).
