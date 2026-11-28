@@ -2,6 +2,37 @@
 
 This is a Milestone 1 proof of concept, verified on the current Windows desktop.
 
+## 28 November 2026 — Compact dashboard acceptance
+
+On `dev/compact-dashboard`, `cargo fmt --all`, `cargo test --locked` (18
+library tests and two UI/layout tests), `cargo clippy --all-targets --locked --
+-D warnings`, and `cargo build --release --locked` passed. The new regression
+test covers measured GPU-memory percentages, true zero, zero capacity,
+warming-up, and unavailable readings. The final release and the refreshed
+shortcut package at `dist/MachineGlass/MachineGlass.exe` match SHA-256
+`7B2BA3220158FB3C43316F9180A54E998B8559877CA420B2BF2319F9FA9FF999`.
+
+The exact packaged executable was launched on the real user data path
+`C:\Users\Warren\AppData\Local\MachineGlass`. On the current desktop, its
+overview measured 782×260 screenshot pixels including the native frame, from a
+780×228 logical-point client request. The wider views measured 782×752, from
+780×720 logical points. Processes, The Instrument, and Storage were navigated
+to and inspected; returning to Overview restored 782×260. No scrolling was
+needed for the seven overview plots. The pin toggle was switched on and off;
+its selected appearance and normal window level were restored. The Storage
+page showed the existing cached C: map (417,939 inventory records; one
+unreadable location) while refresh continued.
+
+The overview capture is retained outside Git at
+`target/compact-overview.jpg` (782×260). The other view screenshots were
+visually inspected during native navigation but were not persisted as files.
+One short self-monitoring sample showed 0.2% total-machine CPU and 1.61 GiB
+working set. This is a single observation during normal Storage cache loading,
+not a matched before/after comparison; therefore it does not establish a
+comparative overhead result. No collector/provider, frequency, or retention
+changes were made. Other DPI scales and a controlled footprint comparison
+remain unverified.
+
 ## 22 October 2026 — Storage-map checkpoint acceptance
 
 Ran `cargo fmt`, `cargo test --locked` (18 library tests and one native layout

@@ -6,6 +6,32 @@ findings as well as features; distinguish a successful observation from a
 proven fix. Keep raw logs, inventory and captures local under `verification/`.
 Detailed measurement evidence belongs in [verification](VERIFICATION.md).
 
+## 28 November 2026 — Compact instrumentation dashboard
+
+On `dev/compact-dashboard`, replaced the multi-row overview with seven equal
+columns for CPU, RAM, dedicated/shared GPU memory, overall GPU, busiest Compute,
+and 3D. All plots use the existing 90-second histories and a common time-window
+end; plotted values remain 0–100%, with gaps for missing measurements. GPU
+memory percentages use measured used/capacity pairs. Removed the overview
+process table and explanatory copy, moved navigation and the session pin into
+the header, and placed GPU identity in the compact status strip. Existing
+providers, sampling, and telemetry models were not changed.
+
+Native verification of the packaged shortcut executable showed a 782×260 px
+window frame on the current desktop; the configured client size is 780×228
+logical points. Processes, The Instrument, and Storage use 780×720 logical
+points and rendered at 782×752 px. Navigation returned to the compact size
+without growth. The overview showed all seven plots without scrolling. A
+short self-monitoring sample read 0.2% total-machine CPU and 1.61 GiB working
+set; this is an observation, not a matched before/after overhead benchmark.
+The overview screenshot is saved under ignored `target/compact-overview.jpg`.
+
+`cargo fmt --all`, 20 locked tests, all-target locked Clippy with warnings
+denied, and the locked release build passed. The refreshed
+`dist\\MachineGlass\\MachineGlass.exe` SHA-256 matches the release build at
+`7B2BA3220158FB3C43316F9180A54E998B8559877CA420B2BF2319F9FA9FF999`.
+Further DPI scales and controlled overhead comparison remain unverified.
+
 ## 22 October 2026 — Storage-map checkpoint validation
 
 Revalidated the pending persisted-map follow-up before synchronizing the
