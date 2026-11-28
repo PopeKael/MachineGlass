@@ -2,6 +2,88 @@
 
 This is a Milestone 1 proof of concept, verified on the current Windows desktop.
 
+## 28 November 2026 — Final mid-scale rebalance
+
+`cargo test --locked` passed 18 library and four UI/layout tests. The updated
+test checks 0%, 5%, 10%, 20%, 50%, and 100% expected display values, dense
+monotonicity, unchanged true labels, and data clearance from both boundaries.
+`cargo clippy --all-targets --locked -- -D warnings` and
+`cargo build --release --locked` passed.
+
+The display-only mapping is `x^0.75 * (1 - 0.30x) / 0.70`, with `x` in
+`[0,1]`. Its tested points are 0%→0%, 5%→14.9%, 10%→24.6%, 20%→40.2%,
+50%→72.2%, and 100%→100%. Against the preceding mapping, the 10%, 20%, and
+50% reference heights moved down approximately 9.3, 10.9, and 9.4 px over the
+108 px drawable plotting span. The same mapped positions are used for all
+seven graphs, reference guides, and data traces.
+
+The lower and upper boundary strokes now have identical color and thickness.
+Samples are inset three pixels from the inner plot bounds, giving a small gap
+between a valid zero trace and the baseline while keeping both endpoints in
+range. Native inspection showed the seven graph row at 782×260 px including
+the window frame. The actual 0.0% Compute trace remained distinct from the
+baseline. Screenshot: ignored `target/final-mid-scale-rebalance.jpg`.
+
+The refreshed `dist/MachineGlass/MachineGlass.exe` matches the release build
+at SHA-256 `2B619AAB7FA47ADAF1F3B5B22809D32A11EB33C5749289FCB251EF3E78F90403`.
+
+## 28 November 2026 — Low-range graph emphasis
+
+`cargo fmt --all`, `cargo test --locked` (18 library and three UI/layout
+tests), `cargo clippy --all-targets --locked -- -D warnings`, and
+`cargo build --release --locked` passed. The nonlinear-scale test verifies
+endpoints, strict monotonicity, 20% at half-height, enhanced 5% visibility,
+and unchanged displayed numeric values. Other assertions distinguish valid
+zero from unavailable and treat an empty adapter list as unavailable.
+
+The smooth display mapping is `(clamp(percent, 0, 100) / 100)^0.430676558`.
+Calculated plot heights: 0% → 0%, 5% → 27.5%, 10% → 37.1%, 20% → 50%,
+50% → 74.2%, 100% → 100%. The baseline and dotted 10% guide and the faint
+25/50/75/100% grid are drawn through the same mapping. Only plot positions
+change; stored measurements and labels use actual values.
+
+The refreshed shortcut executable
+`dist/MachineGlass/MachineGlass.exe` matches the release build at SHA-256
+`FEFAFFC326C7D57F2446664C1D9798598B0317E4AE0AAA0A1EF5084EA2F4FB63`. The
+actual packaged window rendered the seven graphs at 782×260 screenshot pixels
+including the native frame (780×228 logical-point client request). Low GPU
+activity and a measured 0.0% Compute reading remained visually distinct. The
+native acceptance run had valid readings for all seven metrics, so the new
+unavailable glyph was not exercised against a live missing sensor; status
+label and mapping behavior are covered by tests and code-path review. Capture:
+`target/low-range-emphasis.jpg` (ignored, 782×260).
+
+## 28 November 2026 — Compact dashboard acceptance
+
+On `dev/compact-dashboard`, `cargo fmt --all`, `cargo test --locked` (18
+library tests and two UI/layout tests), `cargo clippy --all-targets --locked --
+-D warnings`, and `cargo build --release --locked` passed. The new regression
+test covers measured GPU-memory percentages, true zero, zero capacity,
+warming-up, and unavailable readings. The final release and the refreshed
+shortcut package at `dist/MachineGlass/MachineGlass.exe` match SHA-256
+`7B2BA3220158FB3C43316F9180A54E998B8559877CA420B2BF2319F9FA9FF999`.
+
+The exact packaged executable was launched on the real user data path
+`C:\Users\Warren\AppData\Local\MachineGlass`. On the current desktop, its
+overview measured 782×260 screenshot pixels including the native frame, from a
+780×228 logical-point client request. The wider views measured 782×752, from
+780×720 logical points. Processes, The Instrument, and Storage were navigated
+to and inspected; returning to Overview restored 782×260. No scrolling was
+needed for the seven overview plots. The pin toggle was switched on and off;
+its selected appearance and normal window level were restored. The Storage
+page showed the existing cached C: map (417,939 inventory records; one
+unreadable location) while refresh continued.
+
+Screenshots are retained outside Git at `target/compact-overview.jpg`,
+`target/processes-view.jpg`, `target/instrument-view.jpg`, and
+`target/storage-view.jpg`. The overview image is 782×260; the three other
+views are 782×752. Short self-monitoring observations during the acceptance
+sequence ranged from 0.2–0.8% total-machine CPU and 1.61–1.78 GiB working set.
+These observations include normal Storage-cache loading and do not form a
+matched before/after comparison, so they do not establish comparative
+overhead. No collector/provider, frequency, or retention changes were made.
+Other DPI scales and a controlled footprint comparison remain unverified.
+
 ## 22 October 2026 — Storage-map checkpoint acceptance
 
 Ran `cargo fmt`, `cargo test --locked` (18 library tests and one native layout

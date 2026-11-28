@@ -6,6 +6,70 @@ findings as well as features; distinguish a successful observation from a
 proven fix. Keep raw logs, inventory and captures local under `verification/`.
 Detailed measurement evidence belongs in [verification](VERIFICATION.md).
 
+## 28 November 2026 — Mid-scale graph rebalance
+
+Adjusted the shared display-only overview curve to
+`x^0.75 * (1 - 0.30x) / 0.70`, where `x` is normalized percent. It maps
+5/10/20/50/100% to approximately 14.9/24.6/40.2/72.2/100% of plotting
+height. Relative to the preceding curve, 10/20/50% moved down about
+9.3/10.9/9.4 px over the 108 px drawable graph height. The visible zero and
+upper boundaries, dotted 10% guide, three-pixel sample inset, true labels and
+all histories remain intact.
+
+`cargo test --locked` passed 18 library and four UI tests; all-target locked
+Clippy and the release build passed. The shortcut executable was refreshed
+and matches the release hash. Native inspection showed the overview at
+782×260 px, with a 0.0% Compute trace clear of the baseline. Acceptance image:
+ignored `target/final-mid-scale-rebalance.jpg`.
+
+## 28 November 2026 — Low-range graph emphasis
+
+Added a single display-only power curve to the seven overview graphs. The
+smooth mapping is `normalized_percent ^ 0.430676558`: 0% remains at baseline,
+5% maps to about 27.5% of plot height, 10% to 37.1%, 20% to 50%, and 100% to
+the top. Numeric labels and stored histories remain unchanged. The 0% baseline
+is subtly emphasized, a dotted 10% reference was added, and existing grid
+levels use the same mapping. Current non-value readings show an unavailable
+glyph and retain `Unavailable`, `Unsupported`, or `Sampling…` labels; an empty
+GPU adapter list is also labeled unavailable.
+
+`cargo fmt --all`, 18 library and three UI tests, all-target locked Clippy,
+and the locked release build passed. The exact packaged executable was
+refreshed and visually inspected at 782×260 px. The curve made low GPU
+activity visibly distinct from zero while keeping the compact layout. The
+current desktop returned measured values for every displayed metric, so the
+unavailable glyph was covered by code/tests but not exercised by a live
+unavailable sensor. The current native capture is ignored under
+`target/low-range-emphasis.jpg`.
+
+## 28 November 2026 — Compact instrumentation dashboard
+
+On `dev/compact-dashboard`, replaced the multi-row overview with seven equal
+columns for CPU, RAM, dedicated/shared GPU memory, overall GPU, busiest Compute,
+and 3D. All plots use the existing 90-second histories and a common time-window
+end; plotted values remain 0–100%, with gaps for missing measurements. GPU
+memory percentages use measured used/capacity pairs. Removed the overview
+process table and explanatory copy, moved navigation and the session pin into
+the header, and placed GPU identity in the compact status strip. Existing
+providers, sampling, and telemetry models were not changed.
+
+Native verification of the packaged shortcut executable showed a 782×260 px
+window frame on the current desktop; the configured client size is 780×228
+logical points. Processes, The Instrument, and Storage use 780×720 logical
+points and rendered at 782×752 px. Navigation returned to the compact size
+without growth. The overview showed all seven plots without scrolling. A
+short self-monitoring observations during native acceptance ranged from
+0.2–0.8% total-machine CPU and 1.61–1.78 GiB working set; this is an
+observation, not a matched before/after overhead benchmark. Screenshots of
+Overview, Processes, The Instrument, and Storage are saved under ignored
+`target/`.
+
+`cargo fmt --all`, 20 locked tests, all-target locked Clippy with warnings
+denied, and the locked release build passed. The refreshed
+`dist\\MachineGlass\\MachineGlass.exe` SHA-256 matches the release build at
+`7B2BA3220158FB3C43316F9180A54E998B8559877CA420B2BF2319F9FA9FF999`.
+Further DPI scales and controlled overhead comparison remain unverified.
+
 ## 22 October 2026 — Storage-map checkpoint validation
 
 Revalidated the pending persisted-map follow-up before synchronizing the

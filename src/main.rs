@@ -74,9 +74,21 @@ fn compact_bytes(v: u64) -> String {
 fn percent(r: &Reading<f64>) -> String {
     match r {
         Reading::Value(v) => format!("{v:.1}%"),
-        Reading::WarmingUp => "Sampling…".into(),
-        Reading::Unsupported(_) => "Unsupported".into(),
-        _ => "Unavailable".into(),
+        _ => reading_status(r).into(),
+    }
+}
+fn reading_status<T>(reading: &Reading<T>) -> &'static str {
+    match reading {
+        Reading::Value(_) => "Measured",
+        Reading::WarmingUp => "Sampling…",
+        Reading::Unsupported(_) => "Unsupported",
+        Reading::Unavailable(_) => "Unavailable",
+    }
+}
+fn adapter_status(reading: &Reading<Vec<Gpu>>) -> &'static str {
+    match reading {
+        Reading::Value(adapters) if adapters.is_empty() => "Unavailable",
+        _ => reading_status(reading),
     }
 }
 fn memory_value(r: &Reading<u64>) -> String {
@@ -345,6 +357,21 @@ fn squarify_worst(row: &[(usize, f64)], short_side: f64) -> f64 {
 }
 
 impl MachineGlass {
+    fn set_page(&mut self, page: Page, ctx: &egui::Context) {
+        if self.page == page {
+            return;
+        }
+        self.page = page;
+        let size = if page == Page::Overview {
+            [780.0, 228.0]
+        } else {
+            [780.0, 720.0]
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+            size[0], size[1],
+        )));
+    }
+
     fn new(
         cc: &eframe::CreationContext<'_>,
         capture: Option<PathBuf>,
@@ -360,8 +387,8 @@ impl MachineGlass {
         visuals.selection.bg_fill = Color32::from_rgb(28, 76, 74);
         cc.egui_ctx.set_visuals(visuals);
         cc.egui_ctx.style_mut(|s| {
-            s.spacing.item_spacing = egui::vec2(12.0, 9.0);
-            s.spacing.button_padding = egui::vec2(14.0, 8.0);
+            s.spacing.item_spacing = egui::vec2(6.0, 4.0);
+            s.spacing.button_padding = egui::vec2(7.0, 4.0);
         });
         let config = Config::load();
         let drives = storage::local_drives();
@@ -692,201 +719,175 @@ impl MachineGlass {
         history: &[HistoryPoint],
         gpu_history: &[GpuHistoryPoint],
     ) {
-        ui.heading("System overview");
-        ui.label(RichText::new("See what your machine is actually doing.").color(MUTED));
-        ui.add_space(12.0);
-        ui.columns(2, |cols| {
-            card(
+        let gpu = s.gpus.value().and_then(|gpus| gpus.first());
+        let graph_end_ms = history
+            .last()
+            .map(|point| point.unix_ms)
+            .into_iter()
+            .chain(gpu_history.last().map(|point| point.unix_ms))
+            .min()
+            .unwrap_or(s.unix_ms);
+        let graph_window = GraphWindow {
+            interval_ms: self.config.sample_interval_ms,
+            end_ms: graph_end_ms,
+            has_current_value: false,
+        };
+        ui.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
+        ui.columns(7, |cols| {
+            let cpu_points = history.to_vec();
+            compact_metric(
                 &mut cols[0],
                 "CPU",
                 &percent(&s.cpu_percent),
+                "",
+                &cpu_points,
                 ACCENT,
-                |ui| {
-                    ui.label(format!("{} logical processors", s.logical_processors));
-                    chart(ui, history, true, ACCENT, self.config.sample_interval_ms);
+                GraphWindow {
+                    has_current_value: s.cpu_percent.value().is_some(),
+                    ..graph_window
                 },
             );
-            let value = s
-                .memory
-                .value()
-                .map(|m| format!("{} / {}", bytes(m.used_bytes()), bytes(m.total_bytes)))
-                .unwrap_or_else(|| "Unavailable".into());
-            card(
-                &mut cols[1],
-                "PHYSICAL MEMORY · USED / TOTAL",
-                &value,
-                BLUE,
-                |ui| {
-                    if let Some(m) = s.memory.value() {
-                        ui.label(format!(
-                            "{} available · {:.1}% used",
-                            bytes(m.available_bytes),
-                            m.percent()
-                        ));
-                    } else {
-                        ui.label(s.memory.reason());
-                    }
-                    chart(ui, history, false, BLUE, self.config.sample_interval_ms);
-                },
+
+            let ram_value = s.memory.value().map_or_else(
+                || "Unavailable".into(),
+                |m| format!("{} / {}", bytes(m.used_bytes()), bytes(m.total_bytes)),
             );
-        });
-        self.gpus(ui, s, gpu_history);
-        ui.add_space(14.0);
-        let days = s.uptime_seconds / 86400;
-        let hours = s.uptime_seconds / 3600 % 24;
-        let mins = s.uptime_seconds / 60 % 60;
-        ui.horizontal(|ui| {
-            ui.label(format!("UPTIME   {days}d {hours:02}h {mins:02}m"));
-            ui.separator();
-            ui.label(format!("COLLECTION   {:.1} ms", s.collection_ms));
-            ui.separator();
-            ui.label(format!(
-                "PROCESSES   {}",
-                s.processes
-                    .value()
-                    .map(|rows| rows.len().to_string())
-                    .unwrap_or_else(|| "Unavailable".into())
-            ));
-        });
-        ui.add_space(18.0);
-        ui.heading("Processes using CPU");
-        ui.label(RichText::new("CPU is normalized to total machine capacity. Click an accessible process for details.").color(MUTED));
-        if let Some(rows) = s.processes.value() {
-            let mut top: Vec<_> = rows
+            let ram_points: Vec<_> = history
                 .iter()
-                .filter(|p| p.cpu_percent.value().is_some())
+                .map(|p| HistoryPoint {
+                    unix_ms: p.unix_ms,
+                    cpu_percent: p.memory_percent,
+                    memory_percent: None,
+                })
                 .collect();
-            top.sort_by(|a, b| {
-                b.cpu_percent
-                    .value()
-                    .unwrap()
-                    .total_cmp(a.cpu_percent.value().unwrap())
-            });
-            egui::Grid::new("top")
-                .num_columns(4)
-                .striped(true)
-                .min_col_width(120.0)
-                .show(ui, |ui| {
-                    for label in ["Process", "PID", "CPU", "Working set"] {
-                        ui.strong(label);
-                    }
-                    ui.end_row();
-                    for p in top.iter().take(7) {
-                        if ui
-                            .selectable_label(self.selected == p.identity, &p.name)
-                            .clicked()
-                        {
-                            self.selected = p.identity;
+            compact_metric(
+                &mut cols[1],
+                "RAM",
+                &s.memory.value().map_or_else(
+                    || reading_status(&s.memory).to_owned(),
+                    |m| format!("{:.1}%", m.percent()),
+                ),
+                &ram_value,
+                &ram_points,
+                BLUE,
+                GraphWindow {
+                    has_current_value: s.memory.value().is_some(),
+                    ..graph_window
+                },
+            );
+
+            for (index, shared) in [(2, false), (3, true)] {
+                let (label, used, total) = if shared {
+                    (
+                        "GPU shared",
+                        gpu.map(|g| &g.shared_used_bytes),
+                        gpu.map(|g| &g.shared_limit_bytes),
+                    )
+                } else {
+                    (
+                        "GPU dedicated",
+                        gpu.map(|g| &g.dedicated_used_bytes),
+                        gpu.map(|g| &g.dedicated_total_bytes),
+                    )
+                };
+                let percentage = used.zip(total).map_or_else(
+                    || adapter_status(&s.gpus).to_owned(),
+                    |(u, t)| reading_ratio(u, t),
+                );
+                let has_current_value = used.zip(total).is_some_and(
+                    |(u, t)| matches!((u.value(), t.value()), (Some(_), Some(total)) if *total > 0),
+                );
+                let extra = used.zip(total).map_or_else(
+                    || "Unavailable".into(),
+                    |(u, t)| format!("{} / {}", memory_value(u), memory_value(t)),
+                );
+                let points = gpu_memory_history(gpu_history, gpu, shared);
+                compact_metric(
+                    &mut cols[index],
+                    label,
+                    &percentage,
+                    &extra,
+                    &points,
+                    BLUE,
+                    GraphWindow {
+                        has_current_value,
+                        ..graph_window
+                    },
+                );
+            }
+
+            for (index, (label, filter)) in [
+                (
+                    "GPU overall",
+                    (|_: &GpuEngine| true) as fn(&GpuEngine) -> bool,
+                ),
+                ("Compute", compute_engine as fn(&GpuEngine) -> bool),
+                ("3D", three_d_engine as fn(&GpuEngine) -> bool),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let activity = gpu.map_or_else(
+                    || match &s.gpus {
+                        Reading::WarmingUp => Reading::WarmingUp,
+                        Reading::Unsupported(reason) => Reading::Unsupported(reason.clone()),
+                        Reading::Unavailable(reason) => Reading::Unavailable(reason.clone()),
+                        Reading::Value(_) => {
+                            Reading::Unavailable("No hardware GPU adapters detected".into())
                         }
-                        ui.monospace(p.pid.to_string());
-                        ui.monospace(percent(&p.cpu_percent));
-                        ui.monospace(memory_value(&p.working_set_bytes));
-                        ui.end_row();
-                    }
-                });
-        } else {
-            ui.colored_label(Color32::YELLOW, s.processes.reason());
-        }
-        ui.add_space(20.0);
-        ui.separator();
-        ui.label(RichText::new("Storage / network / additional sensors: collectors not implemented in this milestone.").color(MUTED));
-        ui.label(RichText::new("Core history stays in memory for 30 minutes by default. Trace replay and process history arrive later.").color(MUTED));
+                    },
+                    |g| g.activity(filter),
+                );
+                let points: Vec<_> = gpu_history
+                    .iter()
+                    .map(|p| {
+                        let value = gpu
+                            .and_then(|gpu| p.adapters.iter().find(|adapter| adapter.id == gpu.id))
+                            .and_then(|adapter| adapter.activity(filter).value().copied());
+                        HistoryPoint {
+                            unix_ms: p.unix_ms,
+                            cpu_percent: value,
+                            memory_percent: None,
+                        }
+                    })
+                    .collect();
+                let extra = if label == "GPU overall" {
+                    gpu.and_then(|g| {
+                        g.engines
+                            .value()
+                            .and_then(|engines| busiest_engine(engines, filter))
+                    })
+                    .map_or_else(
+                        || activity.reason().to_owned(),
+                        |engine| engine.label.clone(),
+                    )
+                } else {
+                    gpu.and_then(|g| {
+                        g.engines
+                            .value()
+                            .and_then(|engines| busiest_engine(engines, filter))
+                    })
+                    .map_or_else(
+                        || activity.reason().to_owned(),
+                        |engine| engine.label.clone(),
+                    )
+                };
+                compact_metric(
+                    &mut cols[index + 4],
+                    label,
+                    &percent(&activity),
+                    &extra,
+                    &points,
+                    ACCENT,
+                    GraphWindow {
+                        has_current_value: activity.value().is_some(),
+                        ..graph_window
+                    },
+                );
+            }
+        });
     }
 
-    fn gpus(&self, ui: &mut egui::Ui, s: &Snapshot, history: &[GpuHistoryPoint]) {
-        ui.add_space(12.0);
-        let Some(gpus) = s.gpus.value() else {
-            ui.heading("GPU");
-            ui.label(s.gpus.reason());
-            return;
-        };
-        if gpus.is_empty() {
-            ui.label("No hardware GPU adapters detected");
-        }
-        for gpu in gpus {
-            ui.columns(2, |cols| {
-                gpu_memory_card(&mut cols[0], "DEDICATED GPU MEMORY", gpu, history, false);
-                gpu_memory_card(&mut cols[1], "SHARED GPU MEMORY", gpu, history, true);
-            });
-            ui.add_space(6.0);
-            ui.heading(&gpu.name);
-            let dominant = gpu
-                .engines
-                .value()
-                .and_then(|engines| busiest_engine(engines, |_| true));
-            let overall = gpu.activity(|_| true);
-            let dominant_label = if overall.value().is_some() {
-                dominant.map(|e| e.label.as_str()).unwrap_or("Unavailable")
-            } else {
-                overall.reason()
-            };
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!("Dominant: {dominant_label}"));
-                ui.separator();
-                ui.label(format!(
-                    "Temperature: {}",
-                    gpu.temperature_c
-                        .value()
-                        .map(|t| format!("{t:.1} °C"))
-                        .unwrap_or_else(|| "Unavailable".into())
-                ));
-            });
-            ui.columns(3, |cols| {
-                for (col, title, filter) in [
-                    (
-                        0,
-                        "OVERALL GPU ACTIVITY",
-                        (|_: &GpuEngine| true) as fn(&GpuEngine) -> bool,
-                    ),
-                    (
-                        1,
-                        "COMPUTE · BUSIEST",
-                        compute_engine as fn(&GpuEngine) -> bool,
-                    ),
-                    (2, "3D ENGINE", three_d_engine as fn(&GpuEngine) -> bool),
-                ] {
-                    let activity = gpu.activity(filter);
-                    let label = gpu
-                        .engines
-                        .value()
-                        .and_then(|es| busiest_engine(es, filter))
-                        .map(|e| e.label.as_str());
-                    card(&mut cols[col], title, &percent(&activity), ACCENT, |ui| {
-                        ui.label(label.unwrap_or_else(|| activity.reason()));
-                        let points: Vec<_> = history
-                            .iter()
-                            .map(|p| HistoryPoint {
-                                unix_ms: p.unix_ms,
-                                cpu_percent: p
-                                    .adapters
-                                    .iter()
-                                    .find(|g| g.id == gpu.id)
-                                    .and_then(|g| g.activity(filter).value().copied()),
-                                memory_percent: None,
-                            })
-                            .collect();
-                        chart_height(ui, &points, true, ACCENT, 1000, 24.0);
-                    });
-                }
-            });
-            egui::CollapsingHeader::new("All Windows engines")
-                .id_salt(&gpu.id)
-                .show(ui, |ui| {
-                    if let Some(engines) = gpu.engines.value() {
-                        for engine in engines {
-                            ui.label(format!(
-                                "{} · {} · {}",
-                                engine.label,
-                                engine.id,
-                                percent(&engine.percent)
-                            ));
-                        }
-                    } else {
-                        ui.label(gpu.engines.reason());
-                    }
-                });
-        }
-    }
     fn processes(&mut self, ui: &mut egui::Ui, s: &Snapshot) {
         ui.heading("Process inspection");
         ui.horizontal_wrapped(|ui| {
@@ -1097,117 +1098,254 @@ impl MachineGlass {
     }
 }
 
-fn gpu_memory_card(
-    ui: &mut egui::Ui,
-    title: &str,
-    gpu: &Gpu,
+fn reading_ratio(used: &Reading<u64>, total: &Reading<u64>) -> String {
+    match (used, total) {
+        (Reading::Value(used), Reading::Value(total)) if *total > 0 => {
+            format!("{:.1}%", *used as f64 / *total as f64 * 100.0)
+        }
+        (Reading::Value(_), Reading::Value(_)) => "Unavailable".into(),
+        (Reading::WarmingUp, _) | (_, Reading::WarmingUp) => "Sampling…".into(),
+        (Reading::Unsupported(_), _) | (_, Reading::Unsupported(_)) => "Unsupported".into(),
+        (Reading::Unavailable(_), _) | (_, Reading::Unavailable(_)) => "Unavailable".into(),
+    }
+}
+
+#[cfg(test)]
+mod compact_dashboard_tests {
+    use super::*;
+
+    #[test]
+    fn memory_percentage_uses_measured_capacity_and_preserves_missing_states() {
+        assert_eq!(
+            reading_ratio(&Reading::Value(0), &Reading::Value(100)),
+            "0.0%"
+        );
+        assert_eq!(
+            reading_ratio(&Reading::Value(25), &Reading::Value(100)),
+            "25.0%"
+        );
+        assert_eq!(
+            reading_ratio(&Reading::Value(25), &Reading::Value(0)),
+            "Unavailable"
+        );
+        assert_eq!(
+            reading_ratio(&Reading::WarmingUp, &Reading::Value(100)),
+            "Sampling…"
+        );
+        assert_eq!(
+            reading_ratio(
+                &Reading::Unavailable("counter access denied".into()),
+                &Reading::Value(100)
+            ),
+            "Unavailable"
+        );
+        assert_eq!(percent(&Reading::Value(0.0)), "0.0%");
+        assert_eq!(
+            percent(&Reading::Unavailable("counter access denied".into())),
+            "Unavailable"
+        );
+        assert_eq!(adapter_status(&Reading::Value(Vec::new())), "Unavailable");
+    }
+
+    #[test]
+    fn graph_low_range_scale_is_smooth_monotonic_and_display_only() {
+        assert_eq!(graph_y_fraction(0.0), 0.0);
+        assert!((graph_y_fraction(5.0) - 0.149).abs() < 0.01);
+        assert!((graph_y_fraction(10.0) - 0.246).abs() < 0.01);
+        assert!((graph_y_fraction(20.0) - 0.402).abs() < 0.01);
+        assert!((graph_y_fraction(50.0) - 0.722).abs() < 0.01);
+        assert_eq!(graph_y_fraction(100.0), 1.0);
+        let samples: Vec<f64> = (0..=1000).map(|value| value as f64 / 10.0).collect();
+        assert!(
+            samples
+                .windows(2)
+                .all(|pair| graph_y_fraction(pair[0]) < graph_y_fraction(pair[1]))
+        );
+        assert_eq!(percent(&Reading::Value(20.0)), "20.0%");
+    }
+
+    #[test]
+    fn graph_data_clearance_separates_zero_from_both_boundaries() {
+        let rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0));
+        assert_eq!(graph_data_y(rect, 0.0), 97.0);
+        assert_eq!(graph_data_y(rect, 100.0), 3.0);
+        assert!(graph_data_y(rect, 0.0) < rect.bottom());
+        assert!(graph_data_y(rect, 100.0) > rect.top());
+    }
+}
+
+fn gpu_memory_history(
     history: &[GpuHistoryPoint],
+    gpu: Option<&Gpu>,
     shared: bool,
-) {
-    let (used, total) = if shared {
-        (&gpu.shared_used_bytes, &gpu.shared_limit_bytes)
-    } else {
-        (&gpu.dedicated_used_bytes, &gpu.dedicated_total_bytes)
-    };
-    let value = format!("{} / {}", memory_value(used), memory_value(total));
-    card(ui, title, &value, BLUE, |ui| {
-        let available = match (used.value(), total.value()) {
-            (Some(u), Some(t)) if u <= t => format!("{} available", bytes(t - u)),
-            _ => "Available: unavailable".into(),
-        };
-        ui.label(available).on_hover_text(&gpu.name);
-        let points: Vec<_> = history
-            .iter()
-            .map(|p| {
-                let value = p.adapters.iter().find(|g| g.id == gpu.id).and_then(|g| {
+) -> Vec<HistoryPoint> {
+    history
+        .iter()
+        .map(|point| {
+            let value = gpu
+                .and_then(|gpu| point.adapters.iter().find(|adapter| adapter.id == gpu.id))
+                .and_then(|adapter| {
                     let (used, total) = if shared {
-                        (&g.shared_used_bytes, &g.shared_limit_bytes)
+                        (&adapter.shared_used_bytes, &adapter.shared_limit_bytes)
                     } else {
-                        (&g.dedicated_used_bytes, &g.dedicated_total_bytes)
+                        (
+                            &adapter.dedicated_used_bytes,
+                            &adapter.dedicated_total_bytes,
+                        )
                     };
                     match (used.value(), total.value()) {
-                        (Some(u), Some(t)) if *t > 0 => Some(*u as f64 / *t as f64 * 100.0),
+                        (Some(used), Some(total)) if *total > 0 => {
+                            Some(*used as f64 / *total as f64 * 100.0)
+                        }
                         _ => None,
                     }
                 });
-                HistoryPoint {
-                    unix_ms: p.unix_ms,
-                    cpu_percent: value,
-                    memory_percent: None,
-                }
-            })
-            .collect();
-        chart_height(ui, &points, true, BLUE, 1000, 44.0);
-    });
+            HistoryPoint {
+                unix_ms: point.unix_ms,
+                cpu_percent: value,
+                memory_percent: None,
+            }
+        })
+        .collect()
 }
 
-fn card(
+#[derive(Clone, Copy)]
+struct GraphWindow {
+    interval_ms: u64,
+    end_ms: u64,
+    has_current_value: bool,
+}
+
+fn compact_metric(
     ui: &mut egui::Ui,
     title: &str,
     value: &str,
+    detail: &str,
+    history: &[HistoryPoint],
     color: Color32,
-    body: impl FnOnce(&mut egui::Ui),
+    graph_window: GraphWindow,
 ) {
-    egui::Frame::new()
-        .fill(Color32::from_rgb(23, 33, 46))
-        .inner_margin(8.0)
-        .corner_radius(7.0)
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 4.0;
-            ui.label(RichText::new(title).size(11.0).color(MUTED));
-            ui.label(RichText::new(value).size(11.0).color(color));
-            body(ui);
-        });
+    let width = ui.available_width();
+    chart_height(ui, history, true, color, 116.0, graph_window);
+    ui.add(egui::Label::new(RichText::new(title).size(10.0).strong()).truncate())
+        .on_hover_text(title);
+    ui.add(egui::Label::new(RichText::new(value).size(11.0).color(color)).truncate())
+        .on_hover_text(value);
+    if !detail.is_empty() {
+        ui.add(egui::Label::new(RichText::new(detail).size(9.0).color(MUTED)).truncate())
+            .on_hover_text(detail);
+    }
+    ui.allocate_space(egui::vec2(width, 0.0));
 }
 
-fn chart(ui: &mut egui::Ui, history: &[HistoryPoint], cpu: bool, color: Color32, interval_ms: u64) {
-    chart_height(ui, history, cpu, color, interval_ms, 44.0);
-}
 fn chart_height(
     ui: &mut egui::Ui,
     history: &[HistoryPoint],
     cpu: bool,
     color: Color32,
-    interval_ms: u64,
     height: f32,
+    graph_window: GraphWindow,
 ) {
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
         egui::Sense::hover(),
     );
-    let painter = ui.painter_at(rect);
-    for i in 0..=4 {
-        let y = rect.bottom() - rect.height() * i as f32 / 4.0;
+    let plot_rect = rect.shrink2(egui::vec2(0.0, 1.0));
+    let painter = ui.painter_at(plot_rect);
+    let boundary_stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(58, 70, 84));
+    for percent in [25.0, 50.0, 75.0] {
+        let y = graph_data_y(plot_rect, percent);
         painter.line_segment(
-            [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+            [
+                egui::pos2(plot_rect.left(), y),
+                egui::pos2(plot_rect.right(), y),
+            ],
             egui::Stroke::new(1.0_f32, Color32::from_rgb(40, 53, 68)),
         );
     }
-    if let Some(last) = history.last() {
-        let start = last.unix_ms.saturating_sub(90_000);
+    let top_boundary_y = plot_rect.top() + 0.5;
+    let bottom_boundary_y = plot_rect.bottom() - 0.5;
+    painter.line_segment(
+        [
+            egui::pos2(plot_rect.left(), top_boundary_y),
+            egui::pos2(plot_rect.right(), top_boundary_y),
+        ],
+        boundary_stroke,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(plot_rect.left(), bottom_boundary_y),
+            egui::pos2(plot_rect.right(), bottom_boundary_y),
+        ],
+        boundary_stroke,
+    );
+    let ten_percent_y = graph_data_y(plot_rect, 10.0);
+    let guide_color = Color32::from_rgb(45, 59, 74);
+    let mut guide_x = plot_rect.left();
+    while guide_x < plot_rect.right() {
+        let dash_end = (guide_x + 2.0).min(plot_rect.right());
+        painter.line_segment(
+            [
+                egui::pos2(guide_x, ten_percent_y),
+                egui::pos2(dash_end, ten_percent_y),
+            ],
+            egui::Stroke::new(1.0_f32, guide_color),
+        );
+        guide_x += 5.0;
+    }
+    if !history.is_empty() {
+        let start = graph_window.end_ms.saturating_sub(90_000);
         let mut previous: Option<(u64, egui::Pos2)> = None;
-        for p in history.iter().filter(|p| p.unix_ms >= start) {
+        for p in history
+            .iter()
+            .filter(|p| p.unix_ms >= start && p.unix_ms <= graph_window.end_ms)
+        {
             let value = if cpu { p.cpu_percent } else { p.memory_percent };
             if let Some(v) = value {
                 let point = egui::pos2(
-                    rect.left() + (p.unix_ms - start) as f32 / 90000.0 * rect.width(),
-                    rect.bottom() - (v / 100.0).clamp(0.0, 1.0) as f32 * rect.height(),
+                    plot_rect.left() + (p.unix_ms - start) as f32 / 90000.0 * plot_rect.width(),
+                    graph_data_y(plot_rect, v),
                 );
                 if let Some((time, old)) = previous
                     && p.unix_ms >= time
-                    && p.unix_ms.saturating_sub(time) <= interval_ms * 3
+                    && p.unix_ms.saturating_sub(time) <= graph_window.interval_ms * 3
                 {
                     painter.line_segment([old, point], egui::Stroke::new(2.0_f32, color));
                 }
-                painter.circle_filled(point, 1.6, color);
+                painter.circle_filled(point, if v == 0.0 || v >= 100.0 { 1.0 } else { 1.6 }, color);
                 previous = Some((p.unix_ms, point));
             } else {
                 previous = None;
             }
         }
     }
-    response.on_hover_text("Last 90 seconds · 0–100% scale · gaps mean unavailable readings");
+    if !graph_window.has_current_value {
+        let center = plot_rect.center();
+        let glyph_color = Color32::from_rgb(112, 126, 143);
+        painter.circle_filled(center, 7.0, Color32::from_rgb(16, 23, 32));
+        painter.circle_stroke(center, 4.5, egui::Stroke::new(1.0_f32, glyph_color));
+        painter.line_segment(
+            [
+                center + egui::vec2(-4.0, 4.0),
+                center + egui::vec2(4.0, -4.0),
+            ],
+            egui::Stroke::new(1.2_f32, glyph_color),
+        );
+    }
+    response.on_hover_text(
+        "Last 90 seconds · true values 0–100% · display curve: 5% → 15%, 10% → 25%, 20% → 40%, 50% → 72% · gaps mean unavailable readings",
+    );
+}
+
+fn graph_y_fraction(percent: f64) -> f64 {
+    let x = percent.clamp(0.0, 100.0) / 100.0;
+    x.powf(0.75) * (1.0 - 0.30 * x) / 0.70
+}
+
+fn graph_data_y(plot_rect: egui::Rect, percent: f64) -> f32 {
+    const EDGE_CLEARANCE: f32 = 3.0;
+    let drawable_height = (plot_rect.height() - EDGE_CLEARANCE * 2.0).max(0.0);
+    plot_rect.bottom() - EDGE_CLEARANCE - graph_y_fraction(percent) as f32 * drawable_height
 }
 
 impl eframe::App for MachineGlass {
@@ -1267,15 +1405,44 @@ impl eframe::App for MachineGlass {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("MACHINEGLASS")
-                        .size(22.0)
+                        .size(16.0)
                         .strong()
                         .color(ACCENT),
                 );
-                ui.label(
-                    RichText::new("SYSTEM OBSERVABILITY")
-                        .size(11.0)
-                        .color(MUTED),
+                let selected = match self.page {
+                    Page::Overview => "Overview",
+                    Page::Processes => "Processes",
+                    Page::Instrument => "The instrument",
+                    Page::Storage => "Storage",
+                };
+                egui::ComboBox::from_id_salt("navigation")
+                    .selected_text(selected)
+                    .width(125.0)
+                    .show_ui(ui, |ui| {
+                        for (page, label) in [
+                            (Page::Overview, "System overview"),
+                            (Page::Processes, "Processes"),
+                            (Page::Instrument, "The instrument"),
+                            (Page::Storage, "Storage"),
+                        ] {
+                            if ui.selectable_label(self.page == page, label).clicked() {
+                                self.set_page(page, ctx);
+                            }
+                        }
+                    });
+                let pin = ui.selectable_label(self.always_on_top, "📌").on_hover_text(
+                    "Keep MachineGlass above other windows; applies for this session.",
                 );
+                if pin.clicked() {
+                    self.always_on_top = !self.always_on_top;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+                        if self.always_on_top {
+                            egui::WindowLevel::AlwaysOnTop
+                        } else {
+                            egui::WindowLevel::Normal
+                        },
+                    ));
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let fresh = error.is_none()
                         && age.is_some_and(|a| {
@@ -1292,67 +1459,20 @@ impl eframe::App for MachineGlass {
                 });
             });
         });
-        egui::SidePanel::left("navigation")
-            .default_width(136.0)
-            .min_width(96.0)
-            .max_width(180.0)
-            .resizable(true)
-            .show(ctx, |ui| {
-                ui.add_space(20.0);
-                for (page, label) in [
-                    (Page::Overview, "System overview"),
-                    (Page::Processes, "Processes"),
-                    (Page::Instrument, "The instrument"),
-                    (Page::Storage, "Storage"),
-                ] {
-                    if ui
-                        .add_sized(
-                            [ui.available_width(), 36.0],
-                            egui::Button::new(label).selected(self.page == page),
-                        )
-                        .clicked()
-                    {
-                        self.page = page;
-                    }
-                }
-                ui.add_space(15.0);
-                if ui
-                    .checkbox(&mut self.always_on_top, "Always on top")
-                    .on_hover_text("Keep MachineGlass above other windows while they have focus. Applies for this session.")
-                    .changed()
-                {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
-                        if self.always_on_top {
-                            egui::WindowLevel::AlwaysOnTop
-                        } else {
-                            egui::WindowLevel::Normal
-                        },
-                    ));
-                }
-                ui.add_space(10.0);
-                ui.separator();
-                ui.label(
-                    RichText::new("NATIVE WINDOWS\nOFFLINE\nNO ELEVATION")
-                        .size(11.0)
-                        .color(MUTED),
-                );
-                ui.add_space(15.0);
-                ui.label(
-                    RichText::new("v0.1.0\nTechnical skeleton")
-                        .size(11.0)
-                        .color(MUTED),
-                );
-            });
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("SOURCE  Win32").color(MUTED));
-                ui.separator();
-                ui.label(format!(
-                    "Sample every {} ms",
-                    self.config.sample_interval_ms
-                ));
+                ui.label(RichText::new("Win32 · read only").color(MUTED));
+                ui.label(format!("{} ms", self.config.sample_interval_ms));
+                if let Some(gpu) = latest
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.gpus.value())
+                    .and_then(|gpus| gpus.first())
+                {
+                    ui.add(egui::Label::new(format!("GPU · {}", gpu.name)).truncate())
+                        .on_hover_text(&gpu.name);
+                }
                 if let Some(a) = age {
-                    ui.label(format!("Updated {:.1}s ago", a.as_secs_f64()));
+                    ui.label(format!("{:.1}s", a.as_secs_f64()));
                 }
                 if let Some(e) = &error {
                     ui.colored_label(Color32::YELLOW, e);
@@ -1363,7 +1483,7 @@ impl eframe::App for MachineGlass {
             });
         });
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_space(12.0);
+            ui.add_space(2.0);
             if let Some(s) = &latest {
                 if self.page == Page::Processes {
                     self.processes(ui, s);
@@ -1479,12 +1599,18 @@ fn main() -> eframe::Result {
         .windows(2)
         .find(|w| w[0] == "--capture-after-ms")
         .and_then(|w| w[1].to_string_lossy().parse().ok());
+    let initial_size = if page == Page::Overview {
+        [780.0, 228.0]
+    } else {
+        [780.0, 720.0]
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("MachineGlass")
             .with_icon(tray::window_icon())
-            .with_inner_size([944.0, 720.0])
-            .with_min_inner_size([640.0, 480.0]),
+            .with_inner_size(initial_size)
+            .with_min_inner_size([760.0, 210.0])
+            .with_max_inner_size([780.0, 1200.0]),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
