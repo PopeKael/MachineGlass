@@ -22,9 +22,11 @@ window frame on the current desktop; the configured client size is 780×228
 logical points. Processes, The Instrument, and Storage use 780×720 logical
 points and rendered at 782×752 px. Navigation returned to the compact size
 without growth. The overview showed all seven plots without scrolling. A
-short self-monitoring sample read 0.2% total-machine CPU and 1.61 GiB working
-set; this is an observation, not a matched before/after overhead benchmark.
-The overview screenshot is saved under ignored `target/compact-overview.jpg`.
+short self-monitoring observations during native acceptance ranged from
+0.2–0.8% total-machine CPU and 1.61–1.78 GiB working set; this is an
+observation, not a matched before/after overhead benchmark. Screenshots of
+Overview, Processes, The Instrument, and Storage are saved under ignored
+`target/`.
 
 `cargo fmt --all`, 20 locked tests, all-target locked Clippy with warnings
 denied, and the locked release build passed. The refreshed

@@ -23,15 +23,15 @@ its selected appearance and normal window level were restored. The Storage
 page showed the existing cached C: map (417,939 inventory records; one
 unreadable location) while refresh continued.
 
-The overview capture is retained outside Git at
-`target/compact-overview.jpg` (782×260). The other view screenshots were
-visually inspected during native navigation but were not persisted as files.
-One short self-monitoring sample showed 0.2% total-machine CPU and 1.61 GiB
-working set. This is a single observation during normal Storage cache loading,
-not a matched before/after comparison; therefore it does not establish a
-comparative overhead result. No collector/provider, frequency, or retention
-changes were made. Other DPI scales and a controlled footprint comparison
-remain unverified.
+Screenshots are retained outside Git at `target/compact-overview.jpg`,
+`target/processes-view.jpg`, `target/instrument-view.jpg`, and
+`target/storage-view.jpg`. The overview image is 782×260; the three other
+views are 782×752. Short self-monitoring observations during the acceptance
+sequence ranged from 0.2–0.8% total-machine CPU and 1.61–1.78 GiB working set.
+These observations include normal Storage-cache loading and do not form a
+matched before/after comparison, so they do not establish comparative
+overhead. No collector/provider, frequency, or retention changes were made.
+Other DPI scales and a controlled footprint comparison remain unverified.
 
 ## 22 October 2026 — Storage-map checkpoint acceptance
 
