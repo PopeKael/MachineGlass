@@ -1150,16 +1150,27 @@ mod compact_dashboard_tests {
     #[test]
     fn graph_low_range_scale_is_smooth_monotonic_and_display_only() {
         assert_eq!(graph_y_fraction(0.0), 0.0);
-        assert!((graph_y_fraction(20.0) - 0.5).abs() < 0.001);
+        assert!((graph_y_fraction(5.0) - 0.149).abs() < 0.01);
+        assert!((graph_y_fraction(10.0) - 0.246).abs() < 0.01);
+        assert!((graph_y_fraction(20.0) - 0.402).abs() < 0.01);
+        assert!((graph_y_fraction(50.0) - 0.722).abs() < 0.01);
         assert_eq!(graph_y_fraction(100.0), 1.0);
-        let samples = [0.0, 5.0, 10.0, 20.0, 50.0, 100.0];
+        let samples: Vec<f64> = (0..=1000).map(|value| value as f64 / 10.0).collect();
         assert!(
             samples
                 .windows(2)
                 .all(|pair| graph_y_fraction(pair[0]) < graph_y_fraction(pair[1]))
         );
-        assert!(graph_y_fraction(5.0) > 0.05);
         assert_eq!(percent(&Reading::Value(20.0)), "20.0%");
+    }
+
+    #[test]
+    fn graph_data_clearance_separates_zero_from_both_boundaries() {
+        let rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0));
+        assert_eq!(graph_data_y(rect, 0.0), 97.0);
+        assert_eq!(graph_data_y(rect, 100.0), 3.0);
+        assert!(graph_data_y(rect, 0.0) < rect.bottom());
+        assert!(graph_data_y(rect, 100.0) > rect.top());
     }
 }
 
@@ -1239,19 +1250,40 @@ fn chart_height(
         egui::vec2(ui.available_width(), height),
         egui::Sense::hover(),
     );
-    let painter = ui.painter_at(rect);
-    for percent in [25.0, 50.0, 75.0, 100.0] {
-        let y = rect.bottom() - rect.height() * graph_y_fraction(percent) as f32;
+    let plot_rect = rect.shrink2(egui::vec2(0.0, 1.0));
+    let painter = ui.painter_at(plot_rect);
+    let boundary_stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(58, 70, 84));
+    for percent in [25.0, 50.0, 75.0] {
+        let y = graph_data_y(plot_rect, percent);
         painter.line_segment(
-            [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+            [
+                egui::pos2(plot_rect.left(), y),
+                egui::pos2(plot_rect.right(), y),
+            ],
             egui::Stroke::new(1.0_f32, Color32::from_rgb(40, 53, 68)),
         );
     }
-    let ten_percent_y = rect.bottom() - rect.height() * graph_y_fraction(10.0) as f32;
+    let top_boundary_y = plot_rect.top() + 0.5;
+    let bottom_boundary_y = plot_rect.bottom() - 0.5;
+    painter.line_segment(
+        [
+            egui::pos2(plot_rect.left(), top_boundary_y),
+            egui::pos2(plot_rect.right(), top_boundary_y),
+        ],
+        boundary_stroke,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(plot_rect.left(), bottom_boundary_y),
+            egui::pos2(plot_rect.right(), bottom_boundary_y),
+        ],
+        boundary_stroke,
+    );
+    let ten_percent_y = graph_data_y(plot_rect, 10.0);
     let guide_color = Color32::from_rgb(45, 59, 74);
-    let mut guide_x = rect.left();
-    while guide_x < rect.right() {
-        let dash_end = (guide_x + 2.0).min(rect.right());
+    let mut guide_x = plot_rect.left();
+    while guide_x < plot_rect.right() {
+        let dash_end = (guide_x + 2.0).min(plot_rect.right());
         painter.line_segment(
             [
                 egui::pos2(guide_x, ten_percent_y),
@@ -1261,10 +1293,6 @@ fn chart_height(
         );
         guide_x += 5.0;
     }
-    painter.line_segment(
-        [rect.left_bottom(), rect.right_bottom()],
-        egui::Stroke::new(1.0_f32, Color32::from_rgb(58, 70, 84)),
-    );
     if !history.is_empty() {
         let start = graph_window.end_ms.saturating_sub(90_000);
         let mut previous: Option<(u64, egui::Pos2)> = None;
@@ -1275,8 +1303,8 @@ fn chart_height(
             let value = if cpu { p.cpu_percent } else { p.memory_percent };
             if let Some(v) = value {
                 let point = egui::pos2(
-                    rect.left() + (p.unix_ms - start) as f32 / 90000.0 * rect.width(),
-                    rect.bottom() - graph_y_fraction(v) as f32 * rect.height(),
+                    plot_rect.left() + (p.unix_ms - start) as f32 / 90000.0 * plot_rect.width(),
+                    graph_data_y(plot_rect, v),
                 );
                 if let Some((time, old)) = previous
                     && p.unix_ms >= time
@@ -1284,7 +1312,7 @@ fn chart_height(
                 {
                     painter.line_segment([old, point], egui::Stroke::new(2.0_f32, color));
                 }
-                painter.circle_filled(point, 1.6, color);
+                painter.circle_filled(point, if v == 0.0 || v >= 100.0 { 1.0 } else { 1.6 }, color);
                 previous = Some((p.unix_ms, point));
             } else {
                 previous = None;
@@ -1292,7 +1320,7 @@ fn chart_height(
         }
     }
     if !graph_window.has_current_value {
-        let center = rect.center();
+        let center = plot_rect.center();
         let glyph_color = Color32::from_rgb(112, 126, 143);
         painter.circle_filled(center, 7.0, Color32::from_rgb(16, 23, 32));
         painter.circle_stroke(center, 4.5, egui::Stroke::new(1.0_f32, glyph_color));
@@ -1305,13 +1333,19 @@ fn chart_height(
         );
     }
     response.on_hover_text(
-        "Last 90 seconds · true values 0–100% · display curve maps 20% to half-height · gaps mean unavailable readings",
+        "Last 90 seconds · true values 0–100% · display curve: 5% → 15%, 10% → 25%, 20% → 40%, 50% → 72% · gaps mean unavailable readings",
     );
 }
 
 fn graph_y_fraction(percent: f64) -> f64 {
-    const EXPONENT: f64 = 0.43067655807339306;
-    (percent.clamp(0.0, 100.0) / 100.0).powf(EXPONENT)
+    let x = percent.clamp(0.0, 100.0) / 100.0;
+    x.powf(0.75) * (1.0 - 0.30 * x) / 0.70
+}
+
+fn graph_data_y(plot_rect: egui::Rect, percent: f64) -> f32 {
+    const EDGE_CLEARANCE: f32 = 3.0;
+    let drawable_height = (plot_rect.height() - EDGE_CLEARANCE * 2.0).max(0.0);
+    plot_rect.bottom() - EDGE_CLEARANCE - graph_y_fraction(percent) as f32 * drawable_height
 }
 
 impl eframe::App for MachineGlass {

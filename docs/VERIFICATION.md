@@ -2,6 +2,31 @@
 
 This is a Milestone 1 proof of concept, verified on the current Windows desktop.
 
+## 28 November 2026 — Final mid-scale rebalance
+
+`cargo test --locked` passed 18 library and four UI/layout tests. The updated
+test checks 0%, 5%, 10%, 20%, 50%, and 100% expected display values, dense
+monotonicity, unchanged true labels, and data clearance from both boundaries.
+`cargo clippy --all-targets --locked -- -D warnings` and
+`cargo build --release --locked` passed.
+
+The display-only mapping is `x^0.75 * (1 - 0.30x) / 0.70`, with `x` in
+`[0,1]`. Its tested points are 0%→0%, 5%→14.9%, 10%→24.6%, 20%→40.2%,
+50%→72.2%, and 100%→100%. Against the preceding mapping, the 10%, 20%, and
+50% reference heights moved down approximately 9.3, 10.9, and 9.4 px over the
+108 px drawable plotting span. The same mapped positions are used for all
+seven graphs, reference guides, and data traces.
+
+The lower and upper boundary strokes now have identical color and thickness.
+Samples are inset three pixels from the inner plot bounds, giving a small gap
+between a valid zero trace and the baseline while keeping both endpoints in
+range. Native inspection showed the seven graph row at 782×260 px including
+the window frame. The actual 0.0% Compute trace remained distinct from the
+baseline. Screenshot: ignored `target/final-mid-scale-rebalance.jpg`.
+
+The refreshed `dist/MachineGlass/MachineGlass.exe` matches the release build
+at SHA-256 `2B619AAB7FA47ADAF1F3B5B22809D32A11EB33C5749289FCB251EF3E78F90403`.
+
 ## 28 November 2026 — Low-range graph emphasis
 
 `cargo fmt --all`, `cargo test --locked` (18 library and three UI/layout

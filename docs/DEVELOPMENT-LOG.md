@@ -6,6 +6,22 @@ findings as well as features; distinguish a successful observation from a
 proven fix. Keep raw logs, inventory and captures local under `verification/`.
 Detailed measurement evidence belongs in [verification](VERIFICATION.md).
 
+## 28 November 2026 — Mid-scale graph rebalance
+
+Adjusted the shared display-only overview curve to
+`x^0.75 * (1 - 0.30x) / 0.70`, where `x` is normalized percent. It maps
+5/10/20/50/100% to approximately 14.9/24.6/40.2/72.2/100% of plotting
+height. Relative to the preceding curve, 10/20/50% moved down about
+9.3/10.9/9.4 px over the 108 px drawable graph height. The visible zero and
+upper boundaries, dotted 10% guide, three-pixel sample inset, true labels and
+all histories remain intact.
+
+`cargo test --locked` passed 18 library and four UI tests; all-target locked
+Clippy and the release build passed. The shortcut executable was refreshed
+and matches the release hash. Native inspection showed the overview at
+782×260 px, with a 0.0% Compute trace clear of the baseline. Acceptance image:
+ignored `target/final-mid-scale-rebalance.jpg`.
+
 ## 28 November 2026 — Low-range graph emphasis
 
 Added a single display-only power curve to the seven overview graphs. The
