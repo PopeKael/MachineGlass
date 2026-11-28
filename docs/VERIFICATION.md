@@ -2,6 +2,32 @@
 
 This is a Milestone 1 proof of concept, verified on the current Windows desktop.
 
+## 28 November 2026 — Low-range graph emphasis
+
+`cargo fmt --all`, `cargo test --locked` (18 library and three UI/layout
+tests), `cargo clippy --all-targets --locked -- -D warnings`, and
+`cargo build --release --locked` passed. The nonlinear-scale test verifies
+endpoints, strict monotonicity, 20% at half-height, enhanced 5% visibility,
+and unchanged displayed numeric values. Other assertions distinguish valid
+zero from unavailable and treat an empty adapter list as unavailable.
+
+The smooth display mapping is `(clamp(percent, 0, 100) / 100)^0.430676558`.
+Calculated plot heights: 0% → 0%, 5% → 27.5%, 10% → 37.1%, 20% → 50%,
+50% → 74.2%, 100% → 100%. The baseline and dotted 10% guide and the faint
+25/50/75/100% grid are drawn through the same mapping. Only plot positions
+change; stored measurements and labels use actual values.
+
+The refreshed shortcut executable
+`dist/MachineGlass/MachineGlass.exe` matches the release build at SHA-256
+`FEFAFFC326C7D57F2446664C1D9798598B0317E4AE0AAA0A1EF5084EA2F4FB63`. The
+actual packaged window rendered the seven graphs at 782×260 screenshot pixels
+including the native frame (780×228 logical-point client request). Low GPU
+activity and a measured 0.0% Compute reading remained visually distinct. The
+native acceptance run had valid readings for all seven metrics, so the new
+unavailable glyph was not exercised against a live missing sensor; status
+label and mapping behavior are covered by tests and code-path review. Capture:
+`target/low-range-emphasis.jpg` (ignored, 782×260).
+
 ## 28 November 2026 — Compact dashboard acceptance
 
 On `dev/compact-dashboard`, `cargo fmt --all`, `cargo test --locked` (18

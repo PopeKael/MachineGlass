@@ -74,9 +74,21 @@ fn compact_bytes(v: u64) -> String {
 fn percent(r: &Reading<f64>) -> String {
     match r {
         Reading::Value(v) => format!("{v:.1}%"),
-        Reading::WarmingUp => "Sampling…".into(),
-        Reading::Unsupported(_) => "Unsupported".into(),
-        _ => "Unavailable".into(),
+        _ => reading_status(r).into(),
+    }
+}
+fn reading_status<T>(reading: &Reading<T>) -> &'static str {
+    match reading {
+        Reading::Value(_) => "Measured",
+        Reading::WarmingUp => "Sampling…",
+        Reading::Unsupported(_) => "Unsupported",
+        Reading::Unavailable(_) => "Unavailable",
+    }
+}
+fn adapter_status(reading: &Reading<Vec<Gpu>>) -> &'static str {
+    match reading {
+        Reading::Value(adapters) if adapters.is_empty() => "Unavailable",
+        _ => reading_status(reading),
     }
 }
 fn memory_value(r: &Reading<u64>) -> String {
@@ -718,6 +730,7 @@ impl MachineGlass {
         let graph_window = GraphWindow {
             interval_ms: self.config.sample_interval_ms,
             end_ms: graph_end_ms,
+            has_current_value: false,
         };
         ui.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
         ui.columns(7, |cols| {
@@ -729,7 +742,10 @@ impl MachineGlass {
                 "",
                 &cpu_points,
                 ACCENT,
-                graph_window,
+                GraphWindow {
+                    has_current_value: s.cpu_percent.value().is_some(),
+                    ..graph_window
+                },
             );
 
             let ram_value = s.memory.value().map_or_else(
@@ -748,13 +764,16 @@ impl MachineGlass {
                 &mut cols[1],
                 "RAM",
                 &s.memory.value().map_or_else(
-                    || s.memory.reason().to_owned(),
+                    || reading_status(&s.memory).to_owned(),
                     |m| format!("{:.1}%", m.percent()),
                 ),
                 &ram_value,
                 &ram_points,
                 BLUE,
-                graph_window,
+                GraphWindow {
+                    has_current_value: s.memory.value().is_some(),
+                    ..graph_window
+                },
             );
 
             for (index, shared) in [(2, false), (3, true)] {
@@ -771,9 +790,13 @@ impl MachineGlass {
                         gpu.map(|g| &g.dedicated_total_bytes),
                     )
                 };
-                let percentage = used
-                    .zip(total)
-                    .map_or_else(|| s.gpus.reason().to_owned(), |(u, t)| reading_ratio(u, t));
+                let percentage = used.zip(total).map_or_else(
+                    || adapter_status(&s.gpus).to_owned(),
+                    |(u, t)| reading_ratio(u, t),
+                );
+                let has_current_value = used.zip(total).is_some_and(
+                    |(u, t)| matches!((u.value(), t.value()), (Some(_), Some(total)) if *total > 0),
+                );
                 let extra = used.zip(total).map_or_else(
                     || "Unavailable".into(),
                     |(u, t)| format!("{} / {}", memory_value(u), memory_value(t)),
@@ -786,7 +809,10 @@ impl MachineGlass {
                     &extra,
                     &points,
                     BLUE,
-                    graph_window,
+                    GraphWindow {
+                        has_current_value,
+                        ..graph_window
+                    },
                 );
             }
 
@@ -853,7 +879,10 @@ impl MachineGlass {
                     &extra,
                     &points,
                     ACCENT,
-                    graph_window,
+                    GraphWindow {
+                        has_current_value: activity.value().is_some(),
+                        ..graph_window
+                    },
                 );
             }
         });
@@ -1076,10 +1105,8 @@ fn reading_ratio(used: &Reading<u64>, total: &Reading<u64>) -> String {
         }
         (Reading::Value(_), Reading::Value(_)) => "Unavailable".into(),
         (Reading::WarmingUp, _) | (_, Reading::WarmingUp) => "Sampling…".into(),
-        (Reading::Unsupported(reason), _) | (_, Reading::Unsupported(reason)) => {
-            format!("Unsupported: {reason}")
-        }
-        (Reading::Unavailable(reason), _) | (_, Reading::Unavailable(reason)) => reason.clone(),
+        (Reading::Unsupported(_), _) | (_, Reading::Unsupported(_)) => "Unsupported".into(),
+        (Reading::Unavailable(_), _) | (_, Reading::Unavailable(_)) => "Unavailable".into(),
     }
 }
 
@@ -1110,8 +1137,29 @@ mod compact_dashboard_tests {
                 &Reading::Unavailable("counter access denied".into()),
                 &Reading::Value(100)
             ),
-            "counter access denied"
+            "Unavailable"
         );
+        assert_eq!(percent(&Reading::Value(0.0)), "0.0%");
+        assert_eq!(
+            percent(&Reading::Unavailable("counter access denied".into())),
+            "Unavailable"
+        );
+        assert_eq!(adapter_status(&Reading::Value(Vec::new())), "Unavailable");
+    }
+
+    #[test]
+    fn graph_low_range_scale_is_smooth_monotonic_and_display_only() {
+        assert_eq!(graph_y_fraction(0.0), 0.0);
+        assert!((graph_y_fraction(20.0) - 0.5).abs() < 0.001);
+        assert_eq!(graph_y_fraction(100.0), 1.0);
+        let samples = [0.0, 5.0, 10.0, 20.0, 50.0, 100.0];
+        assert!(
+            samples
+                .windows(2)
+                .all(|pair| graph_y_fraction(pair[0]) < graph_y_fraction(pair[1]))
+        );
+        assert!(graph_y_fraction(5.0) > 0.05);
+        assert_eq!(percent(&Reading::Value(20.0)), "20.0%");
     }
 }
 
@@ -1154,6 +1202,7 @@ fn gpu_memory_history(
 struct GraphWindow {
     interval_ms: u64,
     end_ms: u64,
+    has_current_value: bool,
 }
 
 fn compact_metric(
@@ -1166,15 +1215,7 @@ fn compact_metric(
     graph_window: GraphWindow,
 ) {
     let width = ui.available_width();
-    chart_height(
-        ui,
-        history,
-        true,
-        color,
-        graph_window.interval_ms,
-        116.0,
-        graph_window.end_ms,
-    );
+    chart_height(ui, history, true, color, 116.0, graph_window);
     ui.add(egui::Label::new(RichText::new(title).size(10.0).strong()).truncate())
         .on_hover_text(title);
     ui.add(egui::Label::new(RichText::new(value).size(11.0).color(color)).truncate())
@@ -1191,38 +1232,55 @@ fn chart_height(
     history: &[HistoryPoint],
     cpu: bool,
     color: Color32,
-    interval_ms: u64,
     height: f32,
-    window_end_ms: u64,
+    graph_window: GraphWindow,
 ) {
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
         egui::Sense::hover(),
     );
     let painter = ui.painter_at(rect);
-    for i in 0..=4 {
-        let y = rect.bottom() - rect.height() * i as f32 / 4.0;
+    for percent in [25.0, 50.0, 75.0, 100.0] {
+        let y = rect.bottom() - rect.height() * graph_y_fraction(percent) as f32;
         painter.line_segment(
             [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
             egui::Stroke::new(1.0_f32, Color32::from_rgb(40, 53, 68)),
         );
     }
+    let ten_percent_y = rect.bottom() - rect.height() * graph_y_fraction(10.0) as f32;
+    let guide_color = Color32::from_rgb(45, 59, 74);
+    let mut guide_x = rect.left();
+    while guide_x < rect.right() {
+        let dash_end = (guide_x + 2.0).min(rect.right());
+        painter.line_segment(
+            [
+                egui::pos2(guide_x, ten_percent_y),
+                egui::pos2(dash_end, ten_percent_y),
+            ],
+            egui::Stroke::new(1.0_f32, guide_color),
+        );
+        guide_x += 5.0;
+    }
+    painter.line_segment(
+        [rect.left_bottom(), rect.right_bottom()],
+        egui::Stroke::new(1.0_f32, Color32::from_rgb(58, 70, 84)),
+    );
     if !history.is_empty() {
-        let start = window_end_ms.saturating_sub(90_000);
+        let start = graph_window.end_ms.saturating_sub(90_000);
         let mut previous: Option<(u64, egui::Pos2)> = None;
         for p in history
             .iter()
-            .filter(|p| p.unix_ms >= start && p.unix_ms <= window_end_ms)
+            .filter(|p| p.unix_ms >= start && p.unix_ms <= graph_window.end_ms)
         {
             let value = if cpu { p.cpu_percent } else { p.memory_percent };
             if let Some(v) = value {
                 let point = egui::pos2(
                     rect.left() + (p.unix_ms - start) as f32 / 90000.0 * rect.width(),
-                    rect.bottom() - (v / 100.0).clamp(0.0, 1.0) as f32 * rect.height(),
+                    rect.bottom() - graph_y_fraction(v) as f32 * rect.height(),
                 );
                 if let Some((time, old)) = previous
                     && p.unix_ms >= time
-                    && p.unix_ms.saturating_sub(time) <= interval_ms * 3
+                    && p.unix_ms.saturating_sub(time) <= graph_window.interval_ms * 3
                 {
                     painter.line_segment([old, point], egui::Stroke::new(2.0_f32, color));
                 }
@@ -1233,7 +1291,27 @@ fn chart_height(
             }
         }
     }
-    response.on_hover_text("Last 90 seconds · 0–100% scale · gaps mean unavailable readings");
+    if !graph_window.has_current_value {
+        let center = rect.center();
+        let glyph_color = Color32::from_rgb(112, 126, 143);
+        painter.circle_filled(center, 7.0, Color32::from_rgb(16, 23, 32));
+        painter.circle_stroke(center, 4.5, egui::Stroke::new(1.0_f32, glyph_color));
+        painter.line_segment(
+            [
+                center + egui::vec2(-4.0, 4.0),
+                center + egui::vec2(4.0, -4.0),
+            ],
+            egui::Stroke::new(1.2_f32, glyph_color),
+        );
+    }
+    response.on_hover_text(
+        "Last 90 seconds · true values 0–100% · display curve maps 20% to half-height · gaps mean unavailable readings",
+    );
+}
+
+fn graph_y_fraction(percent: f64) -> f64 {
+    const EXPONENT: f64 = 0.43067655807339306;
+    (percent.clamp(0.0, 100.0) / 100.0).powf(EXPONENT)
 }
 
 impl eframe::App for MachineGlass {
