@@ -6,6 +6,23 @@ findings as well as features; distinguish a successful observation from a
 proven fix. Keep raw logs, inventory and captures local under `verification/`.
 Detailed measurement evidence belongs in [verification](VERIFICATION.md).
 
+## 28 November 2026 — Accepted compact dashboard milestone on main
+
+Merged the visually accepted `dev/compact-dashboard` branch into `main` at
+`5f6039bf87987bea7418fceb4db2933d81c8d2ba`. The remote's intervening
+README-only update (`c79e6f4`) was fast-forwarded first and preserved. No
+further product changes were made for this checkpoint.
+
+On merged `main`, `cargo fmt --all -- --check`, all 22 locked tests, all-target
+locked Clippy with warnings denied, and the optimized locked release build
+passed. Refreshed the authoritative
+`dist\\MachineGlass\\MachineGlass.exe`; its SHA-256 matches the release
+binary at `6D9D708C8C0D578DE7B6D809F6111B45AB67F5A1CFB501C00F7054E00D622028`.
+The existing Desktop shortcut was verified to target that package path, so
+refreshing the executable in place updates the shortcut's launched build.
+The accepted 782×260 px overview capture remains under ignored
+`target/final-mid-scale-rebalance.jpg`.
+
 ## 28 November 2026 — Mid-scale graph rebalance
 
 Adjusted the shared display-only overview curve to

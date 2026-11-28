@@ -2,6 +2,25 @@
 
 This is a Milestone 1 proof of concept, verified on the current Windows desktop.
 
+## 28 November 2026 — Accepted dashboard merge and final main build
+
+The accepted development branch was merged into `main` at
+`5f6039bf87987bea7418fceb4db2933d81c8d2ba`, after fast-forwarding the
+remote's README-only commit `c79e6f4`. On merged `main`,
+`cargo fmt --all -- --check` passed; `cargo test --locked` passed 18 library
+and four application tests; `cargo clippy --all-targets --locked -- -D
+warnings` passed; and `cargo build --release --locked` completed.
+
+Refreshed `dist/MachineGlass/MachineGlass.exe` from the release output. Both
+files match SHA-256
+`6D9D708C8C0D578DE7B6D809F6111B45AB67F5A1CFB501C00F7054E00D622028`.
+The existing Desktop shortcut remains correctly configured for this package:
+target `D:\Downloads\MachineGlass\dist\MachineGlass\MachineGlass.exe`,
+working directory `D:\Downloads\MachineGlass\dist\MachineGlass`.
+Previously accepted native visual evidence is
+`target/final-mid-scale-rebalance.jpg` (782×260 px); this merge added no UI
+changes beyond the accepted branch.
+
 ## 28 November 2026 — Final mid-scale rebalance
 
 `cargo test --locked` passed 18 library and four UI/layout tests. The updated
