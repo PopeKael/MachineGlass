@@ -2,6 +2,40 @@
 
 This is a Milestone 1 proof of concept, verified on the current Windows desktop.
 
+## 30 November 2026 — Brassworks skin and logon startup implementation
+
+`cargo fmt --all` passed. `cargo test --locked -j1` passed all 22 library and
+four application tests, including the new PNG dimensions, transparent aperture
+and opaque artwork checks. `cargo clippy --all-targets --locked -- -D warnings`
+and `cargo build --release --locked -j1` passed. Rustfmt and Clippy required an
+approved filesystem-access retry after the default sandbox denied workspace
+path canonicalization.
+
+The 2170×725 reference PNG is preserved at `assets/skins/brassworks-reference.png`.
+The runtime overlay has transparent gauge, readout, navigation, status and
+badge openings; tests verify every slot center is transparent and key bezel
+pixels remain opaque. The renderer fits the source aspect ratio into a 780 px
+window: the overlay client is 780×259.13 (captured 780×259), while the classic
+Overview remains 780×228. The native capture showed all seven live dials,
+graphs, numeric readings and secondary values beneath the overlay, with the
+original artwork supplying the frame, labels and decoration. Skin selection
+was toggled off and back on and the saved state restored.
+
+The real config at `C:\Users\Warren\AppData\Local\MachineGlass\config.json`
+had both preferences on. The logon preference was on while the Run entry was
+absent. Startup reconciliation created the entry; readback matched the quoted
+exact package path `D:\Downloads\MachineGlass\dist\MachineGlass.exe`. The
+logon checkbox remained on throughout the skin toggle. The release and
+authoritative package at `dist\MachineGlass\MachineGlass.exe` both match SHA-256
+`46E94B073D0671A081A9913AB0B2AA2EE98F0359A2FF739CEA923D023B47D44E`.
+
+Native screenshot: `verification\brassworks-overlay-native.jpg` (780×259,
+ignored by Git). The requested amber lamp fade/glow has a subtle 3.4-second
+pulse and a 100 ms repaint only while the skin is active. No long-duration
+power or smoothness benchmark was run. The skin model has a background slot and
+normalized geometry, but this checkpoint only registers Brassworks; a second
+selectable skin remains future work.
+
 ## 28 November 2026 — Accepted dashboard merge and final main build
 
 The accepted development branch was merged into `main` at

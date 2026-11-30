@@ -5,6 +5,7 @@ use machineglass::{
     config::{self, Config},
     engine::Engine,
     model::*,
+    skin::{self, LoadedSkin},
     storage::{self, Entry, StorageManager},
     tray::{self, Tray},
 };
@@ -33,10 +34,20 @@ enum Sort {
     Pid,
 }
 
+struct DashboardMetric {
+    label: &'static str,
+    value: String,
+    detail: String,
+    percent: Option<f64>,
+    history: Vec<HistoryPoint>,
+    color: Color32,
+}
+
 struct MachineGlass {
     engine: Engine,
     tray: Option<Tray>,
     config: Config,
+    skin: Option<LoadedSkin>,
     page: Page,
     query: String,
     sort: Sort,
@@ -47,12 +58,111 @@ struct MachineGlass {
     capture_requested: bool,
     quit_observed: bool,
     always_on_top: bool,
+    settings_open: bool,
+    settings_error: Option<String>,
     storage_manager: StorageManager,
     drive_index: Option<usize>,
     storage_root: Option<PathBuf>,
     storage_selected: Option<PathBuf>,
     storage_hovered: Option<PathBuf>,
     storage_cached_display_logged: HashSet<PathBuf>,
+}
+
+fn apply_visuals(ctx: &egui::Context, _amber_skin: bool) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = Color32::from_rgb(16, 23, 32);
+    visuals.window_fill = Color32::from_rgb(23, 32, 44);
+    visuals.extreme_bg_color = Color32::from_rgb(12, 18, 26);
+    visuals.selection.bg_fill = Color32::from_rgb(28, 76, 74);
+    ctx.set_visuals(visuals);
+}
+
+#[cfg(windows)]
+fn set_start_at_logon(enabled: bool) -> std::io::Result<()> {
+    use std::{os::windows::ffi::OsStrExt, ptr};
+    use windows_sys::Win32::System::Registry::{
+        HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
+        RegCreateKeyExW, RegDeleteValueW, RegSetValueExW,
+    };
+    const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    const VALUE_NAME: &str = "MachineGlass";
+    let subkey: Vec<u16> = RUN_KEY.encode_utf16().chain(std::iter::once(0)).collect();
+    let name: Vec<u16> = VALUE_NAME
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut key = ptr::null_mut();
+    // SAFETY: The strings are NUL-terminated UTF-16 and key is a valid output slot.
+    let status = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            ptr::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            ptr::null(),
+            &mut key,
+            ptr::null_mut(),
+        )
+    };
+    if status != 0 {
+        return Err(std::io::Error::from_raw_os_error(status as i32));
+    }
+    let result = if enabled {
+        match std::env::current_exe() {
+            Err(error) => Err(error),
+            Ok(executable) => {
+                let mut command = vec![b'"' as u16];
+                command.extend(executable.as_os_str().encode_wide());
+                command.extend([b'"' as u16, 0]);
+                if command.len() > 261 {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "Executable path is too long for a Windows logon entry",
+                    ))
+                } else {
+                    let bytes: Vec<u8> =
+                        command.iter().flat_map(|unit| unit.to_ne_bytes()).collect();
+                    // SAFETY: key is open for setting values; name and command are terminated UTF-16.
+                    let status = unsafe {
+                        RegSetValueExW(
+                            key,
+                            name.as_ptr(),
+                            0,
+                            REG_SZ,
+                            bytes.as_ptr(),
+                            bytes.len() as u32,
+                        )
+                    };
+                    if status == 0 {
+                        Ok(())
+                    } else {
+                        Err(std::io::Error::from_raw_os_error(status as i32))
+                    }
+                }
+            }
+        }
+    } else {
+        // SAFETY: key is open for setting values; name is a terminated UTF-16 string.
+        let status = unsafe { RegDeleteValueW(key, name.as_ptr()) };
+        if status == 0 || status == 2 {
+            Ok(())
+        } else {
+            Err(std::io::Error::from_raw_os_error(status as i32))
+        }
+    };
+    // SAFETY: key was successfully opened above and is closed exactly once.
+    unsafe { RegCloseKey(key) };
+    result
+}
+
+#[cfg(not(windows))]
+fn set_start_at_logon(_enabled: bool) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Windows logon startup is only available on Windows",
+    ))
 }
 
 fn bytes(v: u64) -> String {
@@ -362,10 +472,17 @@ impl MachineGlass {
             return;
         }
         self.page = page;
-        let size = if page == Page::Overview {
-            [780.0, 228.0]
-        } else {
-            [780.0, 720.0]
+        self.update_window_chrome(ctx);
+    }
+
+    fn update_window_chrome(&self, ctx: &egui::Context) {
+        let overlay_mode = self.page == Page::Overview && self.config.amber_skin;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(!overlay_mode));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(!overlay_mode));
+        let size = match (self.page, overlay_mode) {
+            (Page::Overview, true) => [780.0, 259.13],
+            (Page::Overview, false) => [780.0, 228.0],
+            _ => [780.0, 720.0],
         };
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
             size[0], size[1],
@@ -379,18 +496,20 @@ impl MachineGlass {
         query: String,
         storage_drive: Option<String>,
         capture_after_ms: Option<u64>,
+        config: Config,
     ) -> Self {
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = Color32::from_rgb(16, 23, 32);
-        visuals.window_fill = Color32::from_rgb(23, 32, 44);
-        visuals.extreme_bg_color = Color32::from_rgb(12, 18, 26);
-        visuals.selection.bg_fill = Color32::from_rgb(28, 76, 74);
-        cc.egui_ctx.set_visuals(visuals);
+        apply_visuals(&cc.egui_ctx, config.amber_skin);
+        if config.start_at_logon
+            && let Err(error) = set_start_at_logon(true)
+        {
+            config::log(&format!(
+                "Could not restore the enabled logon startup entry: {error}"
+            ));
+        }
         cc.egui_ctx.style_mut(|s| {
             s.spacing.item_spacing = egui::vec2(6.0, 4.0);
             s.spacing.button_padding = egui::vec2(7.0, 4.0);
         });
-        let config = Config::load();
         let drives = storage::local_drives();
         let drive_index = storage_drive
             .as_deref()
@@ -409,10 +528,19 @@ impl MachineGlass {
                 ))
             })
             .ok();
+        let skin = config
+            .amber_skin
+            .then(|| LoadedSkin::load_brassworks(&cc.egui_ctx))
+            .transpose()
+            .unwrap_or_else(|error| {
+                config::log(&format!("Brassworks overlay load failed: {error}"));
+                None
+            });
         Self {
             engine: Engine::start(config.clone(), cc.egui_ctx.clone()),
             tray,
             config,
+            skin,
             page,
             query,
             sort: Sort::Cpu,
@@ -423,6 +551,8 @@ impl MachineGlass {
             capture_requested: false,
             quit_observed: false,
             always_on_top: false,
+            settings_open: false,
+            settings_error: None,
             storage_manager: StorageManager::start(drives),
             drive_index: Some(drive_index),
             storage_root: initial_root.clone(),
@@ -430,6 +560,79 @@ impl MachineGlass {
             storage_hovered: None,
             storage_cached_display_logged: HashSet::new(),
         }
+    }
+
+    fn set_settings(
+        &mut self,
+        ctx: &egui::Context,
+        amber_skin: Option<bool>,
+        start_at_logon: Option<bool>,
+    ) {
+        if let Some(enabled) = amber_skin {
+            if enabled
+                && self.skin.is_none()
+                && let Ok(loaded) = LoadedSkin::load_brassworks(ctx)
+            {
+                self.skin = Some(loaded);
+            }
+            if enabled && self.skin.is_none() {
+                self.settings_error = Some("Brassworks artwork could not be loaded.".into());
+                return;
+            }
+            if !enabled {
+                self.skin = None;
+            }
+            self.config.amber_skin = enabled;
+            apply_visuals(ctx, enabled);
+            self.update_window_chrome(ctx);
+        }
+        if let Some(enabled) = start_at_logon {
+            match set_start_at_logon(enabled) {
+                Ok(()) => {
+                    self.config.start_at_logon = enabled;
+                    self.settings_error = None;
+                }
+                Err(error) => self.settings_error = Some(error.to_string()),
+            }
+        }
+        if let Err(error) = self.config.save() {
+            self.settings_error = Some(format!("Could not save settings: {error}"));
+            config::log(&format!("Settings save failed: {error}"));
+        }
+    }
+
+    fn settings(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("MachineGlass settings")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(300.0)
+            .show(ctx, |ui| {
+                let mut amber_skin = self.config.amber_skin;
+                if ui
+                    .checkbox(&mut amber_skin, "Use Brassworks skin")
+                    .changed()
+                {
+                    self.set_settings(ctx, Some(amber_skin), None);
+                }
+                ui.label("Adds live instrument dials, brass trim and breathing amber light.");
+                ui.add_space(6.0);
+                let mut start_at_logon = self.config.start_at_logon;
+                if ui
+                    .checkbox(&mut start_at_logon, "Start at Windows logon")
+                    .changed()
+                {
+                    self.set_settings(ctx, None, Some(start_at_logon));
+                }
+                if let Some(error) = &self.settings_error {
+                    ui.colored_label(Color32::LIGHT_RED, error);
+                }
+            });
+        self.settings_open = open;
     }
 
     fn storage(&mut self, ui: &mut egui::Ui) {
@@ -888,6 +1091,232 @@ impl MachineGlass {
         });
     }
 
+    fn brassworks_overview(
+        &mut self,
+        ui: &mut egui::Ui,
+        snapshot: Option<&Snapshot>,
+        history: &[HistoryPoint],
+        gpu_history: &[GpuHistoryPoint],
+        age: Option<Duration>,
+        error: Option<&str>,
+    ) {
+        let bounds = ui.max_rect();
+        let canvas = fit_skin_canvas(bounds);
+        let painter = ui.painter_at(bounds);
+        painter.rect_filled(bounds, 0.0, Color32::from_rgb(8, 12, 15));
+        let Some(skin) = self.skin.as_ref() else {
+            painter.text(
+                canvas.center(),
+                egui::Align2::CENTER_CENTER,
+                "Brassworks artwork unavailable",
+                egui::FontId::proportional(12.0),
+                Color32::LIGHT_RED,
+            );
+            return;
+        };
+        let definition = skin.definition;
+        let overlay_id = skin.overlay.id();
+        let background_id = skin.background.as_ref().map(|texture| texture.id());
+        if let Some(background_id) = background_id {
+            painter.image(
+                background_id,
+                canvas,
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        let metrics = snapshot.map(|s| dashboard_metrics(s, history, gpu_history));
+        if let Some(metrics) = &metrics {
+            for (index, (slot, metric)) in definition.metrics.iter().zip(metrics).enumerate() {
+                let gauge = slot.gauge.in_canvas(canvas);
+                paint_brassworks_gauge(&painter, gauge, metric.percent);
+                let readout = slot.readout.in_canvas(canvas);
+                paint_brassworks_readout(&painter, readout, metric);
+                ui.interact(
+                    readout,
+                    egui::Id::new(("brassworks-reading", index)),
+                    egui::Sense::hover(),
+                )
+                .on_hover_text(format!(
+                    "{} · {}",
+                    metric.label,
+                    if metric.detail.is_empty() {
+                        "live reading"
+                    } else {
+                        &metric.detail
+                    }
+                ));
+            }
+        } else {
+            for slot in definition.metrics {
+                let gauge = slot.gauge.in_canvas(canvas);
+                painter.text(
+                    gauge.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "…",
+                    egui::FontId::proportional(11.0),
+                    Color32::from_rgb(218, 187, 135),
+                );
+            }
+        }
+        painter.image(
+            overlay_id,
+            canvas,
+            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        paint_brassworks_glow(&painter, canvas, ui.ctx().input(|input| input.time) as f32);
+
+        if let Some(s) = snapshot {
+            let badge = definition.read_only_badge.in_canvas(canvas);
+            let fresh = error.is_none()
+                && age
+                    .is_some_and(|a| a.as_millis() < (self.config.sample_interval_ms * 3) as u128);
+            painter.text(
+                badge.center(),
+                egui::Align2::CENTER_CENTER,
+                if fresh {
+                    "■ LIVE · READ ONLY"
+                } else {
+                    "■ WAITING / STALE"
+                },
+                egui::FontId::proportional(11.0),
+                if fresh {
+                    Color32::from_rgb(63, 239, 231)
+                } else {
+                    Color32::YELLOW
+                },
+            );
+            let status = definition.status_strip.in_canvas(canvas);
+            let gpu = s.gpus.value().and_then(|gpus| gpus.first());
+            let gpu_name = gpu.map_or("GPU · unavailable", |g| g.name.as_str());
+            let age_text =
+                age.map_or_else(|| "…".to_owned(), |a| format!("{:.1}s", a.as_secs_f64()));
+            let status_text = format!(
+                "Win32 · read only   {} ms   GPU · {}   {}",
+                self.config.sample_interval_ms, gpu_name, age_text
+            );
+            painter.text(
+                status.left_center() + egui::vec2(4.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                status_text,
+                egui::FontId::proportional(9.0),
+                Color32::from_rgb(228, 194, 148),
+            );
+            if let Some(error) = error {
+                painter.text(
+                    status.left_bottom() + egui::vec2(6.0, -3.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    error,
+                    egui::FontId::proportional(8.0),
+                    Color32::YELLOW,
+                );
+            }
+        }
+
+        let nav = definition.navigation.in_canvas(canvas);
+        egui::Area::new(egui::Id::new("brassworks-navigation"))
+            .fixed_pos(nav.min)
+            .order(egui::Order::Foreground)
+            .show(ui.ctx(), |ui| {
+                ui.set_min_size(nav.size());
+                ui.horizontal(|ui| {
+                    let selected = match self.page {
+                        Page::Overview => "Overview",
+                        Page::Processes => "Processes",
+                        Page::Instrument => "The instrument",
+                        Page::Storage => "Storage",
+                    };
+                    egui::ComboBox::from_id_salt("brassworks-navigation-select")
+                        .selected_text(selected)
+                        .width((nav.width() - 30.0).max(65.0))
+                        .show_ui(ui, |ui| {
+                            for (page, label) in [
+                                (Page::Overview, "Overview"),
+                                (Page::Processes, "Processes"),
+                                (Page::Instrument, "The instrument"),
+                                (Page::Storage, "Storage"),
+                            ] {
+                                if ui.selectable_label(self.page == page, label).clicked() {
+                                    self.set_page(page, ui.ctx());
+                                }
+                            }
+                        });
+                });
+            });
+
+        let settings = definition.settings_button.in_canvas(canvas);
+        if ui
+            .interact(
+                settings,
+                egui::Id::new("brassworks-settings"),
+                egui::Sense::click(),
+            )
+            .on_hover_text("MachineGlass settings")
+            .clicked()
+        {
+            self.settings_open = true;
+        }
+        let pin = definition.pin_button.in_canvas(canvas);
+        if ui
+            .interact(pin, egui::Id::new("brassworks-pin"), egui::Sense::click())
+            .on_hover_text("Keep MachineGlass above other windows")
+            .clicked()
+        {
+            self.always_on_top = !self.always_on_top;
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.always_on_top {
+                    egui::WindowLevel::AlwaysOnTop
+                } else {
+                    egui::WindowLevel::Normal
+                }));
+        }
+        for (region, id, command) in [
+            (
+                definition.minimize_button,
+                "brassworks-minimize",
+                egui::ViewportCommand::Minimized(true),
+            ),
+            (
+                definition.close_button,
+                "brassworks-close",
+                egui::ViewportCommand::Close,
+            ),
+        ] {
+            if ui
+                .interact(
+                    region.in_canvas(canvas),
+                    egui::Id::new(id),
+                    egui::Sense::click(),
+                )
+                .clicked()
+            {
+                ui.ctx().send_viewport_cmd(command);
+            }
+        }
+        if ui
+            .interact(
+                definition.maximize_button.in_canvas(canvas),
+                egui::Id::new("brassworks-maximize"),
+                egui::Sense::click(),
+            )
+            .clicked()
+        {
+            let maximized = ui
+                .ctx()
+                .input(|input| input.viewport().maximized.unwrap_or(false));
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        }
+        let drag = definition.drag_region.in_canvas(canvas);
+        if ui
+            .interact(drag, egui::Id::new("brassworks-drag"), egui::Sense::drag())
+            .drag_started()
+        {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+    }
+
     fn processes(&mut self, ui: &mut egui::Ui, s: &Snapshot) {
         ui.heading("Process inspection");
         ui.horizontal_wrapped(|ui| {
@@ -1209,6 +1638,314 @@ fn gpu_memory_history(
         .collect()
 }
 
+fn dashboard_metrics(
+    s: &Snapshot,
+    history: &[HistoryPoint],
+    gpu_history: &[GpuHistoryPoint],
+) -> [DashboardMetric; 7] {
+    let gpu = s.gpus.value().and_then(|gpus| gpus.first());
+    let ram_detail = s.memory.value().map_or_else(
+        || reading_status(&s.memory).to_owned(),
+        |m| format!("{} / {}", bytes(m.used_bytes()), bytes(m.total_bytes)),
+    );
+    let ram_history: Vec<_> = history
+        .iter()
+        .map(|p| HistoryPoint {
+            unix_ms: p.unix_ms,
+            cpu_percent: p.memory_percent,
+            memory_percent: None,
+        })
+        .collect();
+    let gpu_mem_metric = |shared: bool| {
+        let (used, total) = if shared {
+            (
+                gpu.map(|g| &g.shared_used_bytes),
+                gpu.map(|g| &g.shared_limit_bytes),
+            )
+        } else {
+            (
+                gpu.map(|g| &g.dedicated_used_bytes),
+                gpu.map(|g| &g.dedicated_total_bytes),
+            )
+        };
+        let (value, percent_value, detail) = match used.zip(total) {
+            Some((used, total)) => {
+                let p = match (used.value(), total.value()) {
+                    (Some(u), Some(t)) if *t > 0 => Some(*u as f64 / *t as f64 * 100.0),
+                    _ => None,
+                };
+                (
+                    reading_ratio(used, total),
+                    p,
+                    format!("{} / {}", memory_value(used), memory_value(total)),
+                )
+            }
+            None => (
+                adapter_status(&s.gpus).to_owned(),
+                None,
+                adapter_status(&s.gpus).to_owned(),
+            ),
+        };
+        DashboardMetric {
+            label: if shared {
+                "GPU shared"
+            } else {
+                "GPU dedicated"
+            },
+            value,
+            detail,
+            percent: percent_value,
+            history: gpu_memory_history(gpu_history, gpu, shared),
+            color: BLUE,
+        }
+    };
+    let engine_metric = |label: &'static str, filter: fn(&GpuEngine) -> bool| {
+        let activity = gpu.map_or_else(
+            || match &s.gpus {
+                Reading::WarmingUp => Reading::WarmingUp,
+                Reading::Unsupported(reason) => Reading::Unsupported(reason.clone()),
+                Reading::Unavailable(reason) => Reading::Unavailable(reason.clone()),
+                Reading::Value(_) => {
+                    Reading::Unavailable("No hardware GPU adapters detected".into())
+                }
+            },
+            |g| g.activity(filter),
+        );
+        let detail = gpu
+            .and_then(|g| {
+                g.engines
+                    .value()
+                    .and_then(|engines| busiest_engine(engines, filter))
+            })
+            .map_or_else(
+                || activity.reason().to_owned(),
+                |engine| engine.label.clone(),
+            );
+        let points = gpu_history
+            .iter()
+            .map(|p| {
+                let value = gpu
+                    .and_then(|g| p.adapters.iter().find(|adapter| adapter.id == g.id))
+                    .and_then(|adapter| adapter.activity(filter).value().copied());
+                HistoryPoint {
+                    unix_ms: p.unix_ms,
+                    cpu_percent: value,
+                    memory_percent: None,
+                }
+            })
+            .collect();
+        DashboardMetric {
+            label,
+            value: percent(&activity),
+            detail,
+            percent: activity.value().copied(),
+            history: points,
+            color: ACCENT,
+        }
+    };
+    [
+        DashboardMetric {
+            label: "CPU",
+            value: percent(&s.cpu_percent),
+            detail: String::new(),
+            percent: s.cpu_percent.value().copied(),
+            history: history.to_vec(),
+            color: ACCENT,
+        },
+        DashboardMetric {
+            label: "RAM",
+            value: s.memory.value().map_or_else(
+                || reading_status(&s.memory).to_owned(),
+                |m| format!("{:.1}%", m.percent()),
+            ),
+            detail: ram_detail,
+            percent: s.memory.value().map(|m| m.percent()),
+            history: ram_history,
+            color: BLUE,
+        },
+        gpu_mem_metric(false),
+        gpu_mem_metric(true),
+        engine_metric("GPU overall", |_: &GpuEngine| true),
+        engine_metric("Compute", compute_engine),
+        engine_metric("3D", three_d_engine),
+    ]
+}
+
+fn paint_brassworks_gauge(painter: &egui::Painter, rect: egui::Rect, value: Option<f64>) {
+    let painter = painter.with_clip_rect(rect);
+    let center = egui::pos2(rect.center().x, rect.top() + rect.height() * 0.53);
+    let rx = rect.width() * 0.43;
+    let ry = rect.height() * 0.43;
+    painter.add(egui::Shape::ellipse_filled(
+        center,
+        egui::vec2(rx, ry),
+        Color32::from_rgb(238, 208, 151),
+    ));
+    painter.add(egui::Shape::ellipse_stroke(
+        center,
+        egui::vec2(rx, ry),
+        egui::Stroke::new(1.0_f32, Color32::from_rgb(106, 76, 40)),
+    ));
+    let start = std::f32::consts::PI * 1.25;
+    let sweep = std::f32::consts::PI * 1.5;
+    for tick in 0..=20 {
+        let f = tick as f32 / 20.0;
+        let angle = start + sweep * f;
+        let outer = center + egui::vec2(angle.cos() * rx * 0.88, angle.sin() * ry * 0.88);
+        let major = tick % 2 == 0;
+        let inner = center
+            + egui::vec2(
+                angle.cos() * rx * if major { 0.70 } else { 0.78 },
+                angle.sin() * ry * if major { 0.70 } else { 0.78 },
+            );
+        let color = if f < 0.62 {
+            Color32::from_rgb(48, 117, 68)
+        } else if f < 0.82 {
+            Color32::from_rgb(194, 126, 39)
+        } else {
+            Color32::from_rgb(178, 47, 33)
+        };
+        painter.line_segment(
+            [inner, outer],
+            egui::Stroke::new(if major { 1.1_f32 } else { 0.65_f32 }, color),
+        );
+        if major {
+            let label_pos = center + egui::vec2(angle.cos() * rx * 0.59, angle.sin() * ry * 0.59);
+            painter.text(
+                label_pos,
+                egui::Align2::CENTER_CENTER,
+                format!("{}", tick * 5),
+                egui::FontId::proportional(6.3),
+                Color32::from_rgb(30, 27, 22),
+            );
+        }
+    }
+    if let Some(value) = value {
+        let angle = start + sweep * (value.clamp(0.0, 100.0) as f32 / 100.0);
+        let tip = center + egui::vec2(angle.cos() * rx * 0.74, angle.sin() * ry * 0.74);
+        painter.line_segment(
+            [center, tip],
+            egui::Stroke::new(1.8_f32, Color32::from_rgb(34, 29, 23)),
+        );
+        painter.circle_filled(center, 2.2, Color32::from_rgb(48, 39, 27));
+    } else {
+        painter.text(
+            center,
+            egui::Align2::CENTER_CENTER,
+            "—",
+            egui::FontId::proportional(9.0),
+            Color32::from_rgb(67, 59, 47),
+        );
+    }
+}
+
+fn paint_brassworks_glow(painter: &egui::Painter, canvas: egui::Rect, seconds: f32) {
+    let pulse = (0.5 + 0.5 * (seconds * std::f32::consts::TAU / 3.4).sin()).clamp(0.0, 1.0);
+    let alpha = (3.0 + pulse * 7.0) as u8;
+    for (x, y, radius) in [
+        (1372.0, 74.0, 25.0),
+        (29.0, 308.0, 15.0),
+        (2150.0, 308.0, 15.0),
+    ] {
+        let center = egui::pos2(
+            canvas.left() + canvas.width() * x / skin::BRASSWORKS_SOURCE_SIZE[0],
+            canvas.top() + canvas.height() * y / skin::BRASSWORKS_SOURCE_SIZE[1],
+        );
+        let scale = canvas.width() / skin::BRASSWORKS_SOURCE_SIZE[0];
+        for (factor, opacity) in [(1.0_f32, 1.0_f32), (0.72, 1.45), (0.42, 2.0)] {
+            painter.circle_filled(
+                center,
+                radius * scale * factor,
+                Color32::from_rgba_unmultiplied(255, 151, 40, (alpha as f32 * opacity) as u8),
+            );
+        }
+    }
+}
+
+fn fit_skin_canvas(bounds: egui::Rect) -> egui::Rect {
+    let aspect = skin::BRASSWORKS_SOURCE_SIZE[0] / skin::BRASSWORKS_SOURCE_SIZE[1];
+    let size = if bounds.width() / bounds.height().max(1.0) > aspect {
+        egui::vec2(bounds.height() * aspect, bounds.height())
+    } else {
+        egui::vec2(bounds.width(), bounds.width() / aspect)
+    };
+    egui::Rect::from_center_size(bounds.center(), size)
+}
+
+fn paint_brassworks_readout(painter: &egui::Painter, rect: egui::Rect, metric: &DashboardMetric) {
+    let plot = egui::Rect::from_min_max(
+        rect.min + egui::vec2(5.0, 3.0),
+        egui::pos2(rect.right() - 5.0, rect.top() + rect.height() * 0.43),
+    );
+    for i in 1..4 {
+        let y = plot.top() + plot.height() * i as f32 / 4.0;
+        painter.line_segment(
+            [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
+            egui::Stroke::new(0.45_f32, Color32::from_rgba_unmultiplied(27, 123, 127, 110)),
+        );
+    }
+    for i in 1..8 {
+        let x = plot.left() + plot.width() * i as f32 / 8.0;
+        painter.line_segment(
+            [egui::pos2(x, plot.top()), egui::pos2(x, plot.bottom())],
+            egui::Stroke::new(0.35_f32, Color32::from_rgba_unmultiplied(27, 123, 127, 75)),
+        );
+    }
+    let points: Vec<_> = metric
+        .history
+        .iter()
+        .rev()
+        .take(90)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .filter_map(|p| p.cpu_percent)
+        .collect();
+    if points.len() >= 2 {
+        let line: Vec<_> = points
+            .iter()
+            .enumerate()
+            .map(|(i, value)| {
+                let x = egui::lerp(
+                    plot.left()..=plot.right(),
+                    i as f32 / (points.len() - 1) as f32,
+                );
+                egui::pos2(x, graph_data_y(plot, *value))
+            })
+            .collect();
+        painter.add(egui::Shape::line(
+            line,
+            egui::Stroke::new(1.65_f32, metric.color),
+        ));
+    }
+    let value_y = rect.top() + rect.height() * 0.66;
+    painter.text(
+        egui::pos2(rect.center().x, value_y),
+        egui::Align2::CENTER_CENTER,
+        &metric.value,
+        egui::FontId::proportional(13.0),
+        Color32::from_rgb(49, 234, 222),
+    );
+    if !metric.detail.is_empty() {
+        painter.text(
+            egui::pos2(rect.center().x, rect.bottom() - 8.0),
+            egui::Align2::CENTER_CENTER,
+            shorten_status(&metric.detail, 29),
+            egui::FontId::proportional(8.2),
+            Color32::from_rgb(231, 231, 224),
+        );
+    }
+}
+
+fn shorten_status(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let mut shortened: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    shortened.push('…');
+    shortened
+}
+
 #[derive(Clone, Copy)]
 struct GraphWindow {
     interval_ms: u64,
@@ -1401,108 +2138,138 @@ impl eframe::App for MachineGlass {
                 state.error.clone(),
             )
         };
-        egui::TopBottomPanel::top("header").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("MACHINEGLASS")
-                        .size(16.0)
-                        .strong()
-                        .color(ACCENT),
-                );
-                let selected = match self.page {
-                    Page::Overview => "Overview",
-                    Page::Processes => "Processes",
-                    Page::Instrument => "The instrument",
-                    Page::Storage => "Storage",
-                };
-                egui::ComboBox::from_id_salt("navigation")
-                    .selected_text(selected)
-                    .width(125.0)
-                    .show_ui(ui, |ui| {
-                        for (page, label) in [
-                            (Page::Overview, "System overview"),
-                            (Page::Processes, "Processes"),
-                            (Page::Instrument, "The instrument"),
-                            (Page::Storage, "Storage"),
-                        ] {
-                            if ui.selectable_label(self.page == page, label).clicked() {
-                                self.set_page(page, ctx);
-                            }
-                        }
-                    });
-                let pin = ui.selectable_label(self.always_on_top, "📌").on_hover_text(
-                    "Keep MachineGlass above other windows; applies for this session.",
-                );
-                if pin.clicked() {
-                    self.always_on_top = !self.always_on_top;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
-                        if self.always_on_top {
-                            egui::WindowLevel::AlwaysOnTop
-                        } else {
-                            egui::WindowLevel::Normal
-                        },
-                    ));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let fresh = error.is_none()
-                        && age.is_some_and(|a| {
-                            a.as_millis() < (self.config.sample_interval_ms * 3) as u128
-                        });
-                    ui.colored_label(
-                        if fresh { ACCENT } else { Color32::YELLOW },
-                        if fresh {
-                            "● LIVE · READ ONLY"
-                        } else {
-                            "● WAITING / STALE"
-                        },
+        let overlay_mode =
+            self.page == Page::Overview && self.config.amber_skin && self.skin.is_some();
+        if !overlay_mode {
+            egui::TopBottomPanel::top("header").show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("MACHINEGLASS")
+                            .size(16.0)
+                            .strong()
+                            .color(ACCENT),
                     );
+                    let selected = match self.page {
+                        Page::Overview => "Overview",
+                        Page::Processes => "Processes",
+                        Page::Instrument => "The instrument",
+                        Page::Storage => "Storage",
+                    };
+                    egui::ComboBox::from_id_salt("navigation")
+                        .selected_text(selected)
+                        .width(125.0)
+                        .show_ui(ui, |ui| {
+                            for (page, label) in [
+                                (Page::Overview, "System overview"),
+                                (Page::Processes, "Processes"),
+                                (Page::Instrument, "The instrument"),
+                                (Page::Storage, "Storage"),
+                            ] {
+                                if ui.selectable_label(self.page == page, label).clicked() {
+                                    self.set_page(page, ctx);
+                                }
+                            }
+                        });
+                    let pin = ui.selectable_label(self.always_on_top, "📌").on_hover_text(
+                        "Keep MachineGlass above other windows; applies for this session.",
+                    );
+                    if pin.clicked() {
+                        self.always_on_top = !self.always_on_top;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+                            if self.always_on_top {
+                                egui::WindowLevel::AlwaysOnTop
+                            } else {
+                                egui::WindowLevel::Normal
+                            },
+                        ));
+                    }
+                    if ui
+                        .button("⚙")
+                        .on_hover_text("MachineGlass settings")
+                        .clicked()
+                    {
+                        self.settings_open = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let fresh = error.is_none()
+                            && age.is_some_and(|a| {
+                                a.as_millis() < (self.config.sample_interval_ms * 3) as u128
+                            });
+                        ui.colored_label(
+                            if fresh { ACCENT } else { Color32::YELLOW },
+                            if fresh {
+                                "● LIVE · READ ONLY"
+                            } else {
+                                "● WAITING / STALE"
+                            },
+                        );
+                    });
                 });
             });
-        });
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Win32 · read only").color(MUTED));
-                ui.label(format!("{} ms", self.config.sample_interval_ms));
-                if let Some(gpu) = latest
-                    .as_ref()
-                    .and_then(|snapshot| snapshot.gpus.value())
-                    .and_then(|gpus| gpus.first())
-                {
-                    ui.add(egui::Label::new(format!("GPU · {}", gpu.name)).truncate())
-                        .on_hover_text(&gpu.name);
+            egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Win32 · read only").color(MUTED));
+                    ui.label(format!("{} ms", self.config.sample_interval_ms));
+                    if let Some(gpu) = latest
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.gpus.value())
+                        .and_then(|gpus| gpus.first())
+                    {
+                        ui.add(egui::Label::new(format!("GPU · {}", gpu.name)).truncate())
+                            .on_hover_text(&gpu.name);
+                    }
+                    if let Some(a) = age {
+                        ui.label(format!("{:.1}s", a.as_secs_f64()));
+                    }
+                    if let Some(e) = &error {
+                        ui.colored_label(Color32::YELLOW, e);
+                    }
+                    if self.tray.is_none() {
+                        ui.colored_label(Color32::YELLOW, "Tray unavailable · closing exits");
+                    }
+                });
+            });
+        }
+        let central_frame = if overlay_mode {
+            egui::Frame::NONE
+        } else {
+            egui::Frame::central_panel(&ctx.style())
+        };
+        egui::CentralPanel::default()
+            .frame(central_frame)
+            .show(ctx, |ui| {
+                if overlay_mode {
+                    self.brassworks_overview(
+                        ui,
+                        latest.as_ref().map(|s| s.as_ref()),
+                        &history,
+                        &gpu_history,
+                        age,
+                        error.as_deref(),
+                    );
+                    return;
                 }
-                if let Some(a) = age {
-                    ui.label(format!("{:.1}s", a.as_secs_f64()));
-                }
-                if let Some(e) = &error {
-                    ui.colored_label(Color32::YELLOW, e);
-                }
-                if self.tray.is_none() {
-                    ui.colored_label(Color32::YELLOW, "Tray unavailable · closing exits");
+                ui.add_space(2.0);
+                if let Some(s) = &latest {
+                    if self.page == Page::Processes {
+                        self.processes(ui, s);
+                    } else {
+                        egui::ScrollArea::vertical().show(ui, |ui| match self.page {
+                            Page::Overview => self.overview(ui, s, &history, &gpu_history),
+                            Page::Instrument => self.instrument(ui, s, &history),
+                            Page::Storage => self.storage(ui),
+                            Page::Processes => (),
+                        });
+                    }
+                } else {
+                    ui.spinner();
+                    ui.label("Acquiring the first Windows snapshot…");
                 }
             });
-        });
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_space(2.0);
-            if let Some(s) = &latest {
-                if self.page == Page::Processes {
-                    self.processes(ui, s);
-                } else {
-                    egui::ScrollArea::vertical().show(ui, |ui| match self.page {
-                        Page::Overview => self.overview(ui, s, &history, &gpu_history),
-                        Page::Instrument => self.instrument(ui, s, &history),
-                        Page::Storage => self.storage(ui),
-                        Page::Processes => (),
-                    });
-                }
-            } else {
-                ui.spinner();
-                ui.label("Acquiring the first Windows snapshot…");
-            }
-        });
         if let Some(s) = &latest {
             self.detail(ctx, s);
         }
+        self.settings(ctx);
         // Optional local UI verification: capture the actual native framebuffer.
         if self.capture.is_some()
             && !self.capture_requested
@@ -1526,18 +2293,18 @@ impl eframe::App for MachineGlass {
             });
         }
         // Repainting only on samples/input; periodic check exposes a stalled provider.
-        ctx.request_repaint_after(
-            if self
-                .storage_manager
-                .drives()
-                .iter()
-                .any(|drive| self.storage_manager.is_refreshing(&drive.root))
-            {
-                Duration::from_millis(150)
-            } else {
-                Duration::from_secs(1)
-            },
-        );
+        ctx.request_repaint_after(if overlay_mode {
+            Duration::from_millis(100)
+        } else if self
+            .storage_manager
+            .drives()
+            .iter()
+            .any(|drive| self.storage_manager.is_refreshing(&drive.root))
+        {
+            Duration::from_millis(150)
+        } else {
+            Duration::from_secs(1)
+        });
     }
 }
 
@@ -1586,6 +2353,7 @@ fn main() -> eframe::Result {
             "storage" => Page::Storage,
             _ => Page::Overview,
         });
+    let config = Config::load();
     let query = args
         .windows(2)
         .find(|w| w[0] == "--search")
@@ -1599,7 +2367,10 @@ fn main() -> eframe::Result {
         .windows(2)
         .find(|w| w[0] == "--capture-after-ms")
         .and_then(|w| w[1].to_string_lossy().parse().ok());
-    let initial_size = if page == Page::Overview {
+    let overlay_mode = page == Page::Overview && config.amber_skin;
+    let initial_size = if overlay_mode {
+        [780.0, 259.13]
+    } else if page == Page::Overview {
         [780.0, 228.0]
     } else {
         [780.0, 720.0]
@@ -1609,7 +2380,13 @@ fn main() -> eframe::Result {
             .with_title("MachineGlass")
             .with_icon(tray::window_icon())
             .with_inner_size(initial_size)
-            .with_min_inner_size([760.0, 210.0])
+            .with_decorations(!overlay_mode)
+            .with_resizable(!overlay_mode)
+            .with_min_inner_size(if overlay_mode {
+                initial_size
+            } else {
+                [760.0, 210.0]
+            })
             .with_max_inner_size([780.0, 1200.0]),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
@@ -1625,6 +2402,7 @@ fn main() -> eframe::Result {
                 query,
                 storage_drive,
                 capture_after_ms,
+                config,
             )))
         }),
     );

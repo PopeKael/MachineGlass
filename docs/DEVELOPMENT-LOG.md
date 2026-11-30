@@ -6,6 +6,46 @@ findings as well as features; distinguish a successful observation from a
 proven fix. Keep raw logs, inventory and captures local under `verification/`.
 Detailed measurement evidence belongs in [verification](VERIFICATION.md).
 
+## 30 November 2026 — Selectable Brassworks skin and logon startup
+
+Replaced the programmatic faux-brass widgets with an image-overlay skin. The
+reference is retained at `assets/skins/brassworks-reference.png`; its prepared
+2170×725 transparent overlay is `assets/skins/brassworks-overlay.png`. The
+runtime layer order is optional backing, live dial faces/needles and readout
+traces, then the artwork. `src/skin.rs` holds normalized named slots for all
+seven metrics, the selector, status plaque and native window hit targets.
+`assets/skins/README.md` documents those regions and the deterministic alpha
+mask regeneration script.
+
+The classic theme and its 780×228 Overview client size remain unchanged. The
+overlay keeps the 780 px width and uses a 780×259.13 frameless client so the
+3.0:1 artwork fits without distortion; the native screenshot is 780×259 px.
+Brassworks has a very gentle 3.4-second amber lamp pulse, requested by the
+user. Only the active skin requests 100 ms repaints for that effect.
+
+The settings popup keeps both options. The default for new configs remains
+off. The real user config already had both values on when checked. Skin
+switching was toggled off and back on through the UI, restoring its prior
+value. The saved logon option was also on but its Run entry was missing; app
+startup now reconciles the opted-in setting to the current executable. After
+launching the packaged build, the Run entry matched
+`D:\Downloads\MachineGlass\dist\MachineGlass\MachineGlass.exe` exactly.
+
+`cargo fmt --all`, `cargo test --locked` (22 library and four app tests),
+`cargo clippy --all-targets --locked -- -D warnings`, and
+`cargo build --release --locked` passed. Formatting and Clippy needed the
+approved filesystem-access retry because the default sandbox blocked path
+canonicalization. The release and refreshed authoritative package hashes
+match at SHA-256
+`46E94B073D0671A081A9913AB0B2AA2EE98F0359A2FF739CEA923D023B47D44E`.
+Native rendering and skin switching were inspected on
+`dist\MachineGlass\MachineGlass.exe`. Screenshot:
+`verification\brassworks-overlay-native.jpg` (780×259; ignored by Git).
+
+Remaining limitation: `SkinDefinition` is reusable and supports an optional
+backing texture, but adding a second selectable image still needs its own
+selector entry and loader. No second skin was added in this checkpoint.
+
 ## 28 November 2026 — Accepted compact dashboard milestone on main
 
 Merged the visually accepted `dev/compact-dashboard` branch into `main` at

@@ -6,12 +6,16 @@ use std::{fs, path::PathBuf};
 pub struct Config {
     pub sample_interval_ms: u64,
     pub history_seconds: u64,
+    pub amber_skin: bool,
+    pub start_at_logon: bool,
 }
 impl Default for Config {
     fn default() -> Self {
         Self {
             sample_interval_ms: 1000,
             history_seconds: 1800,
+            amber_skin: false,
+            start_at_logon: false,
         }
     }
 }
@@ -23,6 +27,12 @@ impl Config {
     }
     pub fn history_capacity(&self) -> usize {
         (self.history_seconds * 1000).div_ceil(self.sample_interval_ms) as usize + 1
+    }
+    pub fn save(&self) -> std::io::Result<()> {
+        let dir = data_dir();
+        fs::create_dir_all(&dir)?;
+        let bytes = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
+        fs::write(dir.join("config.json"), bytes)
     }
     pub fn load() -> Self {
         let path = data_dir().join("config.json");
@@ -100,11 +110,21 @@ mod tests {
         let c = Config {
             sample_interval_ms: 0,
             history_seconds: u64::MAX,
+            amber_skin: false,
+            start_at_logon: false,
         }
         .validate();
         assert_eq!(c.sample_interval_ms, 500);
         assert_eq!(c.history_seconds, 7200);
         assert!(c.history_capacity() <= 14401);
         assert_eq!(Config::default().history_capacity(), 1801);
+    }
+
+    #[test]
+    fn settings_are_optional_for_existing_config_files() {
+        let config: Config =
+            serde_json::from_str(r#"{"sample_interval_ms":1000,"history_seconds":1800}"#).unwrap();
+        assert!(!config.amber_skin);
+        assert!(!config.start_at_logon);
     }
 }
