@@ -691,3 +691,13 @@ live C: refresh framebuffer, but is not a sustained responsiveness test. The
 renderer remains capped at its existing eight visible nesting levels; deeper
 drilldown can fill as live scanning proceeds. Duplicate scanner deserialization
 and memory optimization were not changed.
+### 19 December 2026 — Always-on-Top indicator
+
+The Brassworks pin now recolours its existing illumination gold when the
+native window is topmost. The inactive artwork and hit area are unchanged.
+The indicator reads the Windows extended window style at startup and during
+updates. The standard header pin also uses gold when active.
+
+Formatting, 26 tests, Clippy and the release build passed. The packaged
+executable was refreshed and its SHA256 matched the release build. Native
+visual verification is recorded separately in VERIFICATION.md.

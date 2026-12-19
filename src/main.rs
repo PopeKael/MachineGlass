@@ -18,6 +18,17 @@ use std::{
 const ACCENT: Color32 = Color32::from_rgb(63, 213, 183);
 const BLUE: Color32 = Color32::from_rgb(98, 167, 244);
 const MUTED: Color32 = Color32::from_rgb(150, 166, 183);
+const PIN_GOLD: Color32 = Color32::from_rgb(255, 193, 73);
+
+fn window_is_topmost(handle: Option<isize>) -> Option<bool> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, WS_EX_TOPMOST,
+    };
+    let hwnd = handle? as windows_sys::Win32::Foundation::HWND;
+    // SAFETY: The HWND is borrowed from the live eframe window.
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+    Some(style & WS_EX_TOPMOST as isize != 0)
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -58,6 +69,7 @@ struct MachineGlass {
     capture_requested: bool,
     quit_observed: bool,
     always_on_top: bool,
+    window_handle: Option<isize>,
     settings_open: bool,
     settings_error: Option<String>,
     storage_manager: StorageManager,
@@ -536,6 +548,14 @@ impl MachineGlass {
                 config::log(&format!("Brassworks overlay load failed: {error}"));
                 None
             });
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let window_handle = cc
+            .window_handle()
+            .ok()
+            .and_then(|handle| match handle.as_raw() {
+                RawWindowHandle::Win32(window) => Some(window.hwnd.get()),
+                _ => None,
+            });
         Self {
             engine: Engine::start(config.clone(), cc.egui_ctx.clone()),
             tray,
@@ -550,7 +570,8 @@ impl MachineGlass {
             capture_after_ms,
             capture_requested: false,
             quit_observed: false,
-            always_on_top: false,
+            always_on_top: window_is_topmost(window_handle).unwrap_or(false),
+            window_handle,
             settings_open: false,
             settings_error: None,
             storage_manager: StorageManager::start(drives),
@@ -1166,6 +1187,14 @@ impl MachineGlass {
             Color32::WHITE,
         );
         paint_brassworks_glow(&painter, canvas, ui.ctx().input(|input| input.time) as f32);
+        if self.always_on_top {
+            painter.image(
+                skin.active_pin.id(),
+                definition.pin_button.in_canvas(canvas),
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
 
         if let Some(s) = snapshot {
             let badge = definition.read_only_badge.in_canvas(canvas);
@@ -2091,6 +2120,9 @@ impl eframe::App for MachineGlass {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(topmost) = window_is_topmost(self.window_handle) {
+            self.always_on_top = topmost;
+        }
         self.storage_manager.poll();
         let selected_index = self.storage_root.as_ref().and_then(|root| {
             self.storage_manager
@@ -2170,9 +2202,18 @@ impl eframe::App for MachineGlass {
                                 }
                             }
                         });
-                    let pin = ui.selectable_label(self.always_on_top, "📌").on_hover_text(
-                        "Keep MachineGlass above other windows; applies for this session.",
-                    );
+                    let pin = ui
+                        .selectable_label(
+                            self.always_on_top,
+                            RichText::new("📌").color(if self.always_on_top {
+                                PIN_GOLD
+                            } else {
+                                ACCENT
+                            }),
+                        )
+                        .on_hover_text(
+                            "Keep MachineGlass above other windows; applies for this session.",
+                        );
                     if pin.clicked() {
                         self.always_on_top = !self.always_on_top;
                         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(

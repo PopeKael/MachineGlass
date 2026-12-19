@@ -859,3 +859,14 @@ passed. The render
 sidecar is ordinary JSON and does not alter the detailed cache format. The
 duplicate scanner cache decode remains unchanged. No SQLite, compression, USN
 Journal work, binary cache, or memory-ownership redesign was introduced.
+### 19 December 2026 — Always-on-Top indicator
+
+All 26 tests, all-target Clippy, formatting and the locked release build passed.
+The SHA256 of the refreshed dist/MachineGlass/MachineGlass.exe matched the
+release executable. The existing Brassworks artwork remains the inactive
+rendering. The active texture recolours its cyan illumination.
+
+Native verification used the packaged executable. The pin appeared cyan on
+startup, gold after clicking, and cyan after clicking again. The verification
+window was then closed. Native topmost state is read from the Windows style
+flag, though no separate external topmost manipulation was tested.

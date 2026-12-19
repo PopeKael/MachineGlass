@@ -58,6 +58,7 @@ pub struct SkinDefinition {
 pub struct LoadedSkin {
     pub definition: &'static SkinDefinition,
     pub overlay: TextureHandle,
+    pub active_pin: TextureHandle,
     pub background: Option<TextureHandle>,
 }
 
@@ -114,6 +115,7 @@ impl LoadedSkin {
     pub fn load_brassworks(ctx: &egui::Context) -> Result<Self, String> {
         let definition = &BRASSWORKS;
         let overlay = load_png_texture(ctx, definition.name, definition.overlay_png)?;
+        let active_pin = load_active_pin(ctx, definition.overlay_png)?;
         let background = definition
             .background_png
             .map(|png| load_png_texture(ctx, "background", png))
@@ -121,9 +123,33 @@ impl LoadedSkin {
         Ok(Self {
             definition,
             overlay,
+            active_pin,
             background,
         })
     }
+}
+
+// Recolour only the cyan illumination in the existing button artwork.
+fn load_active_pin(ctx: &egui::Context, bytes: &[u8]) -> Result<TextureHandle, String> {
+    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+        .map_err(|error| format!("Cannot decode pin artwork: {error}"))?
+        .to_rgba8();
+    let mut pin = image::imageops::crop_imm(&image, 807, 70, 78, 64).to_image();
+    for pixel in pin.pixels_mut() {
+        let [r, g, b, _] = pixel.0;
+        if g > r && b > r {
+            let strength = (f32::from(g.min(b) - r) / 60.0).min(1.0);
+            let light = f32::from(g.max(b));
+            let blend = |original: u8, target: f32| {
+                (f32::from(original) * (1.0 - strength) + target * strength).round() as u8
+            };
+            pixel.0[0] = blend(r, light);
+            pixel.0[1] = blend(g, light * 0.76);
+            pixel.0[2] = blend(b, light * 0.24);
+        }
+    }
+    let image = egui::ColorImage::from_rgba_unmultiplied([78, 64], pin.as_raw());
+    Ok(ctx.load_texture("machineglass-active-pin", image, TextureOptions::LINEAR))
 }
 
 fn load_png_texture(
