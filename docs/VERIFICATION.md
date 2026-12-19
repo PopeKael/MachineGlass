@@ -870,3 +870,11 @@ Native verification used the packaged executable. The pin appeared cyan on
 startup, gold after clicking, and cyan after clicking again. The verification
 window was then closed. Native topmost state is read from the Windows style
 flag, though no separate external topmost manipulation was tested.
+## v0.1.1 release verification
+
+Warren confirmed the pin colours after a manual restart. Formatting, 26 tests,
+all-target Clippy and the locked release build passed. The executable in the
+archive matches the release build at SHA-256
+`710E41E85AACE6CAA596A7E84A560A21997BBE8EF1474726C7742F4262AE130B`.
+The archive checksum is provided in the separate release asset.
+The running local executable was left untouched.

@@ -532,7 +532,11 @@ impl MachineGlass {
             })
             .unwrap_or(0);
         let initial_root = drives.get(drive_index).map(|drive| drive.root.clone());
-        config::log("Starting MachineGlass 0.1.0; direct Win32 provider");
+        config::log(concat!(
+            "Starting MachineGlass ",
+            env!("CARGO_PKG_VERSION"),
+            "; direct Win32 provider"
+        ));
         let tray = Tray::new(cc)
             .map_err(|e| {
                 config::log(&format!(
@@ -1479,7 +1483,11 @@ impl MachineGlass {
 
     fn instrument(&self, ui: &mut egui::Ui, s: &Snapshot, history: &[HistoryPoint]) {
         ui.heading("The instrument");
-        ui.label("MachineGlass 0.1.0 · Milestone 1 technical proof of concept");
+        ui.label(concat!(
+            "MachineGlass ",
+            env!("CARGO_PKG_VERSION"),
+            " · Technical preview"
+        ));
         ui.add_space(16.0);
         ui.heading("MachineGlass monitoring itself");
         if let Some(p) = s

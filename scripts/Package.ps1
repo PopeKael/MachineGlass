@@ -1,4 +1,8 @@
-param([string]$OutputDirectory = 'dist\MachineGlass')
+param(
+    [string]$OutputDirectory = 'dist\MachineGlass',
+    [switch]$SkipExecutableRefresh,
+    [string]$ArchivePath
+)
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $repoRoot
@@ -8,8 +12,8 @@ try {
     New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
     $destinationBinary = Join-Path $OutputDirectory 'MachineGlass.exe'
     # Documentation and notices can be refreshed while this exact build is running.
-    if (-not (Test-Path -LiteralPath $destinationBinary) -or
-        (Get-FileHash -LiteralPath $binary).Hash -ne (Get-FileHash -LiteralPath $destinationBinary).Hash) {
+    if (-not $SkipExecutableRefresh -and (-not (Test-Path -LiteralPath $destinationBinary) -or
+        (Get-FileHash -LiteralPath $binary).Hash -ne (Get-FileHash -LiteralPath $destinationBinary).Hash)) {
         Copy-Item -LiteralPath $binary -Destination $destinationBinary
     }
     Copy-Item -LiteralPath 'README.md' -Destination $OutputDirectory
@@ -66,5 +70,25 @@ try {
         }
     }
     $lines | Set-Content -LiteralPath (Join-Path $OutputDirectory 'THIRD-PARTY-NOTICES.md') -Encoding UTF8
-    Get-FileHash -LiteralPath (Join-Path $OutputDirectory 'MachineGlass.exe') -Algorithm SHA256
+    if ($ArchivePath) {
+        Add-Type -AssemblyName System.IO.Compression
+        $archiveFile = [System.IO.File]::Open($ArchivePath, [System.IO.FileMode]::Create)
+        try {
+            $archive = [System.IO.Compression.ZipArchive]::new($archiveFile, [System.IO.Compression.ZipArchiveMode]::Create, $true)
+            try {
+                $root = (Resolve-Path -LiteralPath $OutputDirectory).Path
+                foreach ($file in Get-ChildItem -LiteralPath $root -File -Recurse) {
+                    $relative = $file.FullName.Substring($root.Length + 1).Replace('\', '/')
+                    $source = if ($relative -eq 'MachineGlass.exe') { $binary } else { $file.FullName }
+                    $entry = $archive.CreateEntry("MachineGlass/$relative", [System.IO.Compression.CompressionLevel]::Optimal)
+                    $inputStream = [System.IO.File]::OpenRead($source)
+                    $outputStream = $entry.Open()
+                    try { $inputStream.CopyTo($outputStream) } finally { $outputStream.Dispose(); $inputStream.Dispose() }
+                }
+            } finally { $archive.Dispose() }
+        } finally { $archiveFile.Dispose() }
+        $hash = (Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$hash  $([System.IO.Path]::GetFileName($ArchivePath))" | Set-Content -LiteralPath "$ArchivePath.sha256" -Encoding ascii
+    }
+    Get-FileHash -LiteralPath $binary -Algorithm SHA256
 } finally { Pop-Location }

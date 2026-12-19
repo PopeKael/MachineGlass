@@ -11,15 +11,15 @@ Turn on **Always on top**, place it where it suits you, and leave the graphs
 running. It shows overall GPU activity, the busiest compute engine, 3D activity,
 and dedicated/shared GPU memory together in one compact dashboard.
 
-This first public preview is already useful on my Windows desktop with an
+This public preview is already useful on my Windows desktop with an
 RX 7800 XT. You're welcome to use it, report problems or suggest improvements.
 There may be more tidying up as we go. The aim for now is simple: see what's
 happening in the background while getting on with the work.
 
 ## Run
 
-1. Download **MachineGlass-0.1.0-windows-x64.zip** from the
-   [v0.1.0 release](https://github.com/PopeKael/MachineGlass/releases/tag/v0.1.0).
+1. Download **MachineGlass-0.1.1-windows-x64.zip** from the
+   [v0.1.1 release](https://github.com/PopeKael/MachineGlass/releases/tag/v0.1.1).
 2. Extract the whole ZIP into a folder of your choice.
 3. Open `MachineGlass\MachineGlass.exe` and select **Always on top** if wanted.
 
@@ -41,8 +41,9 @@ The current renderer requires a working OpenGL 3.3 graphics driver; renderer
 failure is logged. Compatibility with older / remote-session GPUs is still a
 proof-of-concept question.
 
-Select **Always on top** in the left sidebar to keep MachineGlass above other
-normal windows while another application has focus. Clear it to restore normal
+Select the pin to keep MachineGlass above other normal windows while another
+application has focus. Gold indicates topmost; cyan indicates normal stacking.
+Select it again to restore normal
 window stacking. This option applies for the current session and starts off
 when the application is relaunched.
 

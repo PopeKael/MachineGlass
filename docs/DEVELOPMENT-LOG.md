@@ -6,6 +6,14 @@ findings as well as features; distinguish a successful observation from a
 proven fix. Keep raw logs, inventory and captures local under `verification/`.
 Detailed measurement evidence belongs in [verification](VERIFICATION.md).
 
+## 19 December 2026 — v0.1.1 release preparation
+
+Warren confirmed the gold and cyan pin states after restarting the packaged
+application. The Brassworks and pin commits are included in this release.
+Updated the package version, download links and release notes. The running
+local executable was left in place. The archive uses the new release binary.
+The packaging script can create an archive while preserving that executable.
+
 ## 30 November 2026 — Selectable Brassworks skin and logon startup
 
 Replaced the programmatic faux-brass widgets with an image-overlay skin. The
